@@ -7,7 +7,11 @@ NOTE:
     Rest portions (stimulus=0) are ignored in the final dataset, so final gesture IDs range from 1-52
 
 Usage:
-    % python -m scripts.datasets.ninapro_db5 --dataset_dir data/ninapro_db5/ --output_dir data/ninapro_db5/ --download_data --segment_gestures
+    % python -m scripts.datasets.ninapro_db5 --segment_gestures --dataset_dir data/ninapro_db5/ --output_dir data/ninapro_db5/ --download_data 
+
+
+Authors:
+    Will Raftery
 
 Date:
     19/02/2026
@@ -32,28 +36,45 @@ TRAIN_REPS = [1, 3, 4, 6]
 VAL_REPS = [2]
 TEST_REPS = [5]
 
-# Precomputed per-joint min/max from training subjects only (sub-01,03,04,06,08,09,10)
-# Computed in notebooks/ninapro_db5_jntang_stats.ipynb
-# Channel 10 has anomalously large range (~2000 units) — likely a sensor calibration issue
-# Per-joint normalisation handles this correctly without special casing
-JNTANG_TRAIN_MIN = np.array([
-      -44.12763214,  -94.74728394,  -65.11074066,  -47.24693298,
-      -64.37309265,  -28.87206841,  -18.53434753,  -49.31587982,
-      -61.05163193,  -33.44902039, -1069.40991211,  -80.38005066,
-      -38.44103241,  -38.09302902,  -23.54822731,  -36.09608459,
-      -29.32806778,  -46.95530701,   -2.37881947,  -40.74927139,
-     -109.05863953,  -19.48239899
-], dtype=np.float32)
 
-JNTANG_TRAIN_MAX = np.array([
-     161.41166687,   75.17311859,   93.00727844,   70.04275513,
-      96.21552277,  105.76824951,   86.50091553,  117.03561401,
-     146.05380249,   47.89705276, 1076.46875,     129.52818298,
-     123.36170197,   74.21311188,   16.05175972,  105.02424622,
-     102.81341553,   84.05649567,   20.77408218,   66.91215515,
-      63.17636108,   98.25905609
-], dtype=np.float32)
+class RunningStats:
+    """Accumulates sufficient statistics per channel to compute exact dataset-wide mean, std, min, and max."""
+    def __init__(self, n_channels: int):
+        self.n_channels = n_channels
+        self.count = 0
+        self.sum = np.zeros(n_channels, dtype=np.float64)
+        self.sum_sq = np.zeros(n_channels, dtype=np.float64)
+        self.min = np.full(n_channels, np.inf, dtype=np.float64)
+        self.max = np.full(n_channels, -np.inf, dtype=np.float64)
 
+    def update(self, data: np.ndarray):
+        """data shape expected: (N_samples, n_channels)"""
+        if data.size == 0:
+            return
+        
+        data_64 = data.astype(np.float64)
+        self.count += data_64.shape[0]
+        self.sum += np.sum(data_64, axis=0)
+        self.sum_sq += np.sum(data_64 ** 2, axis=0)
+        self.min = np.minimum(self.min, np.min(data_64, axis=0))
+        self.max = np.maximum(self.max, np.max(data_64, axis=0))
+
+    def finalize(self) -> dict:
+        if self.count == 0:
+            return {}
+        
+        mean = self.sum / self.count
+        # Variance = E[X^2] - (E[X])^2
+        var = np.maximum(0.0, (self.sum_sq / self.count) - (mean ** 2))
+        std = np.sqrt(var)
+
+        return {
+            "mean": mean.astype(np.float32),
+            "std": std.astype(np.float32),
+            "min": self.min.astype(np.float32),
+            "max": self.max.astype(np.float32),
+            "count": self.count,
+        }
 
 
 def get_gesture_id(exercise_id, stimulus_id):
@@ -181,15 +202,19 @@ def write_modality(run_group, modality_name, data_array, metadata):
     run_group[modality_name].attrs['recording_duration'] = data_array.shape[0] / metadata.get('sample_rate', 200)
 
 
-def convert_dataset(dataset_dir, output_fpath=None, include_rest=False, segment_gestures=True, normalise_joint_angles=True):
+def convert_dataset(dataset_dir, output_fpath=None, include_rest=False, segment_gestures=True):
 
     # Should work with both nested and flat dir structures
     mat_files = sorted(dataset_dir.rglob("*.mat"))
 
+    # Initialize running accumulators (will lazily instantiate when channel dims are known)
+    stats_accumulators = {
+        'emg': None,
+        'jntang': None,
+    }
+
     with h5py.File(output_fpath, 'w') as f:
         root = f.create_group("ninapro_db5")
-        root.attrs['jntang_train_min'] = JNTANG_TRAIN_MIN
-        root.attrs['jntang_train_max'] = JNTANG_TRAIN_MAX        
 
         for fpath in tqdm(mat_files, desc="Converting NinaPro DB5"):
             mat = scipy.io.loadmat(str(fpath))
@@ -246,12 +271,18 @@ def convert_dataset(dataset_dir, output_fpath=None, include_rest=False, segment_
             # Continuous data arrays
             emg = mat['emg'].astype(np.float32) / 128.0 # Standardize to [-1, 1]
             acc = mat['acc'].astype(np.float32)
-            glove = mat['glove'].astype(np.float32)
+            jntang = mat['glove'].astype(np.float32)
 
-            if normalise_joint_angles:
-                # Normalise joint angles to [0, 1] based on training set min/max
-                glove = (glove - JNTANG_TRAIN_MIN) / (JNTANG_TRAIN_MAX - JNTANG_TRAIN_MIN)
-                glove = np.clip(glove, 0.0, 1.0)
+            # Update running stats ONLY for training split
+            if subj_split == 'train':
+                if stats_accumulators['emg'] is None and emg is not None:
+                    stats_accumulators['emg'] = RunningStats(n_channels=emg.shape[1])
+                if stats_accumulators['jntang'] is None and jntang is not None:
+                    stats_accumulators['jntang'] = RunningStats(n_channels=jntang.shape[1])
+
+                stats_accumulators['emg'].update(emg)
+                stats_accumulators['jntang'].update(jntang)
+
             
             # Use 'restimulus' and 'rerepetition' for refined labels
             stimulus = mat['restimulus'].flatten()
@@ -289,13 +320,10 @@ def convert_dataset(dataset_dir, output_fpath=None, include_rest=False, segment_
                 jntang_meta = {
                     'sample_rate': run_std.get('sample_rate', 200),
                     'sensor_type': 'CyberGlove II',
+                    'units': 'raw',
                 }
-                if normalise_joint_angles:
-                    jntang_meta['units'] = 'normalised [0, 1]'
-                else: 
-                    jntang_meta['units'] = 'raw'
 
-                write_modality(run_group, "jntang", glove, jntang_meta)
+                write_modality(run_group, "jntang", jntang, jntang_meta)
 
                 gesture_id_meta = {
                     'description': "Original restimulus labels from NinaPro DB5",
@@ -387,12 +415,23 @@ def convert_dataset(dataset_dir, output_fpath=None, include_rest=False, segment_
                     jntang_meta = {
                         'sample_rate': run_std.get('sample_rate', 200),
                         'sensor_type': 'CyberGlove II',
+                        'units': 'raw',
                     }
-                    if normalise_joint_angles:
-                        jntang_meta['units'] = 'normalised [0, 1]'
-                    else: 
-                        jntang_meta['units'] = 'raw'
-                    write_modality(run_group, "jntang", glove[start:end], jntang_meta)
+                    write_modality(run_group, "jntang", jntang[start:end], jntang_meta)
+        
+        
+        # Write final training set statistics to HDF5
+        stats_group = root.require_group("_metadata/stats")
+        stats_group.attrs["description"] = "Training set statistics for channel-wise normalization."
+
+        for mod_name, acc in stats_accumulators.items():
+            if acc is not None:
+                final_stats = acc.finalize()
+                mod_stats_grp = stats_group.create_group(mod_name)
+                for stat_key, stat_val in final_stats.items():
+                    stat_key_train = f"train_{stat_key}"
+                    mod_stats_grp.create_dataset(stat_key_train, data=stat_val)   
+                    print(f"Saved {mod_name} {stat_key_train} to HDF5 with val:\\n {stat_val}") 
 
 
 def main(dataset_dir=None, output_dir=None, download_data=False, include_rest=False, segment_gestures=True, dataset_name="ninapro_db5"):

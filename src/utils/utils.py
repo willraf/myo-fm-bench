@@ -189,7 +189,12 @@ def get_experiment_directory(experiment_name: str = None, save_flag: bool = True
         if not experiment_name:
             timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
             experiment_name = f"{timestamp}"
-        experiment_dir = Path("experiments") / experiment_name
+
+        # Allow option for absolute path, otherwise default to "experiments" directory
+        if Path(experiment_name).is_absolute():
+            experiment_dir = Path(experiment_name)
+        else:
+            experiment_dir = Path("experiments") / experiment_name
     else:
         experiment_dir = Path("experiments") / "TEMP"
 
@@ -298,13 +303,16 @@ def setup_save_dir(cfg: OmegaConf,
             logging.info(f"Resuming training in existing directory: {save_dir}")
             # We don't delete; we just ensure sub-dirs exist
 
+        elif not cfg.experiment.get("allow_overwrite", True):
+            raise FileExistsError(f"Directory {save_dir} exists and overwrite/resume are False. Set 'allow_overwrite' to True in the config to allow overwriting.")
+
         elif overwrite:
             logging.warning(f"Overwriting directory {save_dir}")
             shutil.rmtree(save_dir)
         else:
             # Handle HPC environments where input() might hang
             if os.environ.get("SLURM_JOB_ID") or os.environ.get("PBS_JOBID"):
-                 raise FileExistsError(f"Directory {save_dir} exists and overwrite/resume are False.")
+                raise FileExistsError(f"Directory {save_dir} exists and overwrite/resume are False.")
             
             response = input(f"Directory '{save_dir}' already exists. Overwrite? [y/N]: ").strip().lower()
             if response != 'y':
@@ -326,7 +334,6 @@ def setup_save_dir(cfg: OmegaConf,
         f.write(resolved_cfg)
 
     if mode == "train":
-
         (save_dir / "checkpoints").mkdir(exist_ok=True)
 
     # Save hardware info for reproducibility

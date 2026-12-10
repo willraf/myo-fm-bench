@@ -8,7 +8,7 @@ transforms:
     _target_: src.data.transforms.BandPassFilter 
     lowpass: 90 
     highpass: 20 
-    order: 3 
+    order: 3
     fs: ${data.sample_rate}
 
   notch_filter:

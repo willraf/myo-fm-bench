@@ -6,6 +6,9 @@ Usage:
     % python -m scripts.datasets.epn --dataset_dir data/epn612/ --output_dir data/epn612/ --download_data --segment_gestures
 
 
+Authors:
+    Will Raftery
+
 Date:
     14/03/2026
 """

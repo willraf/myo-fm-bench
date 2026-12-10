@@ -4,6 +4,10 @@ Script to get the number of active parameters of each model
 
 Usage:
 
+
+Authors:
+    Will Raftery
+
 Date:
     30/04/2026
 """
@@ -38,12 +42,13 @@ def main(cfg=None):
         logging.error(f"Error in main: {e}")
         raise e
 
-    logging.info(f"Model: {cfg.model.fm.name}, Dataset: {cfg.data.root_key}, Window Length: {cfg.data.window_length}, Freeze Backbone: {cfg.task.freeze_backbone}, From Scratch: {cfg.task.from_scratch}")
+    logging.info(f"Model: {cfg.model.fm.name}, Dataset: {cfg.data.root_key}, Window Length: {cfg.data.window_duration}, Freeze Backbone: {cfg.task.freeze_backbone}, From Scratch: {cfg.task.from_scratch}")
     logging.info(f"Active parameters: {active_count}")
     logging.info(f"Inactive parameters: {inactive_count}")
 
     del trainer
-    torch.cuda.empty_cache()
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
     
 
 if __name__ == "__main__":

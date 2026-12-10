@@ -1,6 +1,6 @@
-data/
+/data/
 experiments/
-models/
+/models/
 *.pyc
 __pycache__/
 .env
@@ -14,3 +14,25 @@ outputs/
 pbs/
 slurm/
 depricated/
+sweeps/
+challenge/*
+audit_figures/
+
+results_summaries/
+archive_experiments/
+tables/
+master_results.csv
+
+# Virtual environments
+venv/
+.venv/
+env/
+myo-fm-bench/
+*/pyvenv.cfg
+
+!/src/data
+!/src/models
+!configs/experiment/norm.yaml
+!configs/experiment/resample.yaml
+!challenge/package_sub.py
+!challenge/submission_template.py

@@ -1,0 +1,34 @@
+# @package _global_
+defaults:
+  - override /transforms: transforms
+  - override /dataset: ninapro_db2
+  - override /model: physiowave
+  - override /task: mvc_regression
+  - _self_
+
+data:
+  window_duration: 1.0
+  split_type: intra_session
+  batch_size: 2
+
+experiment:
+  name: ${task.name}/${model.wrapper.pooling_type}_pooling/${data.split_type}/${data.root_key}/${model.fm.name}_${data.window_duration}s_${data.split_type}_frozen-${task.freeze_backbone}_scratch-${task.from_scratch}_${model.wrapper.pooling_type}/seed${experiment.random_seed}
+  random_seed: 100
+  use_wandb: False
+  allow_overwrite: False
+  wandb_project: ${data.root_key}
+
+model:
+  wrapper:
+    pooling_type: mean
+
+
+hydra:
+  mode: MULTIRUN
+  sweeper:
+    params:
+      data.split_type: inter_subject, intra_session
+      model: neurorvq, tinymyo, physiowave
+      task.from_scratch: False, True
+      task.freeze_backbone: False, True
+      experiment.random_seed: 2, 50, 100

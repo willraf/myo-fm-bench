@@ -14,8 +14,9 @@ training:
 
 # These are specifically for the entry point script
 experiment:
-  name: ${data.root_key}/${now:%Y-%m-%d_%H-%M-%S}_${model.fm.name}_${data.root_key}_${data.window_duration}_${data.split_type}_${task.freeze_backbone}_${model.wrapper.pooling_type}/seed${experiment.random_seed}
+  name: ${task.name}/${model.wrapper.pooling_type}_pooling/${data.split_type}/${data.root_key}/${model.fm.name}_${data.window_duration}s_${data.split_type}_frozen-${task.freeze_backbone}_scratch-${task.from_scratch}_${model.wrapper.pooling_type}/seed${experiment.random_seed}
   save: True
+  allow_overwrite: False
   resume: False
   random_seed: 42
   ddp_debug_mode: False

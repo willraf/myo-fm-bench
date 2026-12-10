@@ -6,6 +6,9 @@ Usage:
     $ python -m scripts.datasets.uci_emg --dataset_dir data/uci_emg/ --output_dir data/uci_emg/ --download_data
 
 
+Authors:
+    Will Raftery
+
 Date:
     25/03/2026
 

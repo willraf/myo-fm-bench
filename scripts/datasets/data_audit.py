@@ -3,13 +3,16 @@
 Audit an hdf5 dataset by checking the data format, and performing visualisation and data analysis to check the data quality.
 
 Usage:
-    $ python scripts/datasets/data_audit.py --fpath data/eeg-emg-wristmotion/eeg-emg-wristmotion.hdf5 --dataset_key eeg-emg-wristmotion --primary_key eeg
-    $ python scripts/datasets/data_audit.py --fpath data/epn612/epn612.hdf5 --dataset_key epn612 --primary_key emg
-    $ python scripts/datasets/data_audit.py --fpath data/ninapro_db5/ninapro_db5.hdf5 --dataset_key ninapro_db5 --primary_key emg
-    $ python scripts/datasets/data_audit.py --fpath data/ninapro_db2/ninapro_db2.hdf5 --dataset_key ninapro_db2 --primary_key emg
-    $ python scripts/datasets/data_audit.py --fpath data/uci_emg/uci_emg.hdf5 --dataset_key uci_emg --primary_key emg
-    $ python scripts/datasets/data_audit.py --fpath data/neuromotor_wrist/neuromotor_wrist.hdf5 --dataset_key neuromotor_wrist --primary_key emg --label_key intra_session_split
-
+    $ python scripts/datasets/data_audit.py --fpath /mnt/data/eeg-emg-wristmotion/eeg-emg-wristmotion.hdf5 --dataset_key eeg-emg-wristmotion --primary_key eeg
+    $ python scripts/datasets/data_audit.py --fpath /mnt/data/epn612/epn612.hdf5 --dataset_key epn612 --primary_key emg
+    $ python scripts/datasets/data_audit.py --fpath /mnt/data/ninapro_db5/ninapro_db5.hdf5 --dataset_key ninapro_db5 --primary_key emg
+    $ python scripts/datasets/data_audit.py --fpath /mnt/data/ninapro_db2/ninapro_db2.hdf5 --dataset_key ninapro_db2 --primary_key emg
+    $ python scripts/datasets/data_audit.py --fpath /mnt/data/uci_emg/uci_emg.hdf5 --dataset_key uci_emg --primary_key emg
+    $ python scripts/datasets/data_audit.py --fpath /mnt/data/neuromotor_wrist/neuromotor_wrist.hdf5 --dataset_key neuromotor_wrist --primary_key emg --label_key intra_session_split
+    $ python scripts/datasets/data_audit.py --fpath /mnt/data/emg2qwerty/emg2qwerty.hdf5 --dataset_key emg2qwerty --primary_key emg --label_key inter_session_split
+    $ python scripts/datasets/data_audit.py --fpath /mnt/data/emg2pose/emg2pose.hdf5 --dataset_key emg2pose --primary_key emg --label_key inter_subject_split
+Authors:
+    Will Raftery
 
 Date:
     17/05/2026
@@ -49,7 +52,7 @@ def visualise_biosignal(data: np.ndarray, fig_path: str = None):
 
     if fpath:
         plt.savefig(fpath)
-        print(f"Figure saved to {fig_path}")
+        print(f"Figure saved to {fpath}")
     else:
         plt.show()
 
@@ -148,7 +151,7 @@ def validate_subject_attrs(attrs):
         'sex': ['m', 'f', 'o', 'u'],
         'handedness': ['r', 'l', 'a', 'u'],
         'origin_path': str,
-        'inter_subject_split': ['train', 'val', 'test', 'unlabelled', 'n/a']
+        'inter_subject_split': ['train', 'val', 'test', 'unlabelled', 'unknown', 'n/a']
     }
 
     validate_attrs(recommended_attrs, attrs, 'subject', 'recommended', fail_mode='warn')
@@ -163,7 +166,7 @@ def validate_session_attrs(attrs):
 
 
     recommended_attrs = {
-        'inter_session_split': ['train', 'val', 'test', 'unlabelled', 'n/a'], 
+        'inter_session_split': ['train', 'val', 'test', 'unlabelled', 'unknown', 'n/a'], 
         'side': ['l', 'r', 'b', 'u', 'n/a'],
         'origin_path': str,
     }
@@ -178,7 +181,7 @@ def validate_run_attrs(attrs):
 
     recommended_attrs = {
         'run_id': str,
-        'intra_session_split': ['train', 'val', 'test', 'unlabelled', 'n/a'], 
+        'intra_session_split': ['train', 'val', 'test', 'unlabelled', 'unknown', 'n/a'], 
         'origin_path': str,
     }
 
@@ -335,6 +338,7 @@ def extract_dataset_metadata(hdf5_path, root_key, data_keys=['emg']):
     return df
 
 
+
 class BiosignalAuditor:
     def __init__(self, df, dataset_name="Dataset", label_key='gesture_id', data_key='{self.data_key}', fig_path=None):
         self.df = df
@@ -454,7 +458,8 @@ class BiosignalAuditor:
                 print("\n✅ Clean: No subject leakage detected across splits.")
 
 
-def plot_global_amplitude_histogram(hdf5_path, root_key, n_runs_to_sample=50, primary_key='emg'):
+
+def plot_global_amplitude_histogram(hdf5_path, root_key, n_runs_to_sample=50, primary_key='emg', save_dir=None):
     """
     Plots a histogram of all raw EMG datapoints across a subset of runs.
     This reveals the statistical distribution (PDF) of the signal.
@@ -463,6 +468,8 @@ def plot_global_amplitude_histogram(hdf5_path, root_key, n_runs_to_sample=50, pr
     n = 0
     with h5py.File(hdf5_path, 'r') as f:
         for subj_id in f[root_key].keys():
+            if not subj_id.startswith('sub-'):
+                continue
             subj_group = f[root_key][subj_id]
             for sess_id in subj_group.keys():
                 sess_group = subj_group[sess_id]
@@ -493,13 +500,24 @@ def plot_global_amplitude_histogram(hdf5_path, root_key, n_runs_to_sample=50, pr
     plt.axvline(std, color='orange', linestyle='--', label=f'1 Std ({std:.2f})')
     plt.axvline(-std, color='orange', linestyle='--')
     plt.legend()
-    
 
+    mean_val = np.mean(all_values)
+    std_val = np.std(all_values)
+    min_val = np.min(all_values)
+    max_val = np.max(all_values)
+    print(f"Stats of primary data ({primary_key}) across {n_runs_to_sample} runs:")
+    print(f"Mean: {mean_val:.4f}, Std: {std_val:.4f}, Min: {min_val:.4f}, Max: {max_val:.4f}")
+    
+    if save_dir:
+        plt.savefig(f"{save_dir}/global_amplitude_histogram.png", dpi=300, bbox_inches='tight')
+        print(f"Global amplitude histogram saved to {save_dir}/global_amplitude_histogram.png")
+    else:
+        plt.show()
 
 def main(fpath: str, dataset_key: str, primary_key: str, label_key: str = 'gesture_id'):
     print("Auditing dataset...")
-    fig_path = Path(fpath).parent / "audit_figures"
-    fig_path.mkdir(exist_ok=True)
+    fig_path =  Path("audit_figures") / dataset_key
+    fig_path.mkdir(exist_ok=True, parents=True)
 
     validate_dataset_format(fpath, dataset_key, primary_key)
 
@@ -510,7 +528,7 @@ def main(fpath: str, dataset_key: str, primary_key: str, label_key: str = 'gestu
     auditor = BiosignalAuditor(df, dataset_name=dataset_key, label_key=label_key, data_key=primary_key, fig_path=fig_path)
     auditor.run_full_audit()
 
-    plot_global_amplitude_histogram(fpath, dataset_key, n_runs_to_sample=50, primary_key=primary_key)
+    plot_global_amplitude_histogram(fpath, dataset_key, n_runs_to_sample=50, primary_key=primary_key, save_dir=fig_path)
 
 
 if __name__ == "__main__":

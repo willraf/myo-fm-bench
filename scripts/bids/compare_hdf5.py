@@ -12,6 +12,8 @@ Usage:
         --rtol 1e-4 \
         --atol 1e-6
 
+Authors:
+    Will Raftery
 Date:
     11/05/2026
 """

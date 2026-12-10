@@ -5,6 +5,10 @@ Script to convert the Ninapro DB5 dataset into BIDS format
 Usage:
     $ python -m scripts.bids.ninapro_db5 --dataset_dir data/ninapro_db5/ --output_dir data/ninapro_db5_bid/ --download_data
 
+
+Authors:
+    Will Raftery
+
 Date:
     29/04/2026
 """
@@ -61,7 +65,7 @@ def download_ninapro_db5(data_dir):
 
 
 def create_dataset_description(output_dir):
-    authors = ['Pizzolato, Stefano', 'Tagliapietra, Luca', 'Cognolato, Matteo', 'Reggiani, Monica', 'Müller, Henning', 'Atzori, Manfredo']
+    authors = ['Pizzolato, Stefano', 'Tagliapietra, Luca', 'Cognolato, Matteo', 'Reggiani, Monica', 'Müller, Henning', 'Atzori, Manfredo', 'Raftery, William']
 
     description = {
         "Name": "NinaPro DB5",

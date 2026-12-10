@@ -6,12 +6,16 @@ Usage:
     python -m scripts.download_checkpoints                    # download all models
     python -m scripts.download_checkpoints --models tinymyo neurorvq  # download specific models
 
+Authors:
+    Will Raftery
+
 Date:
     30/06/2026
 """
 
 import argparse
 import logging
+import shutil
 from pathlib import Path
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -50,22 +54,23 @@ def download_tinymyo():
 # NeuroRVQ
 # ------------------------------------------------------------------ #
 
-# NEURORVQ_FILES = [
-#     "pretrained_models/tokenizers/NeuroRVQ_EEG_tokenizer_v1.pt",
-#     "pretrained_models/foundation_models/NeuroRVQ_EEG_foundation_model_v1.pt",
-#     "pretrained_models/tokenizers/NeuroRVQ_EMG_tokenizer_v1.pt",
-#     "pretrained_models/foundation_models/NeuroRVQ_EMG_foundation_model_v1.pt",
-#     "pretrained_models/tokenizers/NeuroRVQ_ECG_tokenizer_v1.pt",
-#     "pretrained_models/foundation_models/NeuroRVQ_ECG_foundation_model_v1.pt",
-#     "pretrained_models/tokenizers/NeuroRVQ_PPG_tokenizer_v1.pt",
-# ]
+NEURORVQ_REPO = "ntinosbarmpas/NeuroRVQ"
 
+# (path in the HuggingFace repo, path relative to pretrained_models/NeuroRVQ/)
 NEURORVQ_FILES = [
-    "pretrained_models/foundation_models/NeuroRVQ_EMG_foundation_model_v1.pt",
-    "pretrained_models/tokenizers/NeuroRVQ_EMG_tokenizer_v1.pt",
+    (
+        "pretrained_models/foundation_models/2026 (v1.5)/NeuroRVQ_EMG_foundation_model_v1_5.pt",
+        "foundation_models/NeuroRVQ_EMG_foundation_model_v1_5.pt",
+    ),
+    (
+        "pretrained_models/tokenizers/NeuroRVQ_EMG_tokenizer_v1.pt",
+        "tokenizers/NeuroRVQ_EMG_tokenizer_v1.pt",
+    ),
 ]
 
+
 def download_neurorvq():
+    """Download the NeuroRVQ EMG checkpoints from https://huggingface.co/ntinosbarmpas/NeuroRVQ"""
     try:
         from huggingface_hub import hf_hub_download
     except ImportError:
@@ -74,71 +79,29 @@ def download_neurorvq():
         )
 
     output_dir = PRETRAINED_DIR / "NeuroRVQ"
-    output_dir.mkdir(parents=True, exist_ok=True)
-
     logging.info("Downloading NeuroRVQ from HuggingFace...")
 
-    for filename in NEURORVQ_FILES:
-        # filename in repo: "pretrained_models/foundation_models/NeuroRVQ_EMG_..."
-        # we want it saved to: pretrained_models/NeuroRVQ/foundation_models/...
-        # so strip the "pretrained_models/" prefix from the repo path
-        relative_path = Path(filename).relative_to("pretrained_models")
-        local_path = output_dir / relative_path
-
+    for repo_path, local_rel in NEURORVQ_FILES:
+        local_path = output_dir / local_rel
         if local_path.exists():
             logging.info(f"Already exists: {local_path}, skipping.")
             continue
 
         local_path.parent.mkdir(parents=True, exist_ok=True)
+        logging.info(f"Downloading {repo_path} -> {local_path}")
 
-        logging.info(f"Downloading {filename} → {local_path}")
-        downloaded = hf_hub_download(
-            repo_id="ntinosbarmpas/NeuroRVQ",
-            filename=filename,
-            local_dir=str(output_dir),
-            local_dir_use_symlinks=False,  # force actual copy, not symlink
-        )
+        # hf_hub_download keeps the repo's folder structure under local_dir,
+        # so download to a staging directory and move the file to its final path.
+        staging = output_dir / "_download"
+        downloaded = Path(hf_hub_download(
+            repo_id=NEURORVQ_REPO,
+            filename=repo_path,
+            local_dir=str(staging),
+        ))
+        downloaded.replace(local_path)
 
-        # hf_hub_download may save with the full repo path structure
-        # move to our desired location if needed
-        downloaded_path = Path(downloaded)
-        if downloaded_path != local_path and downloaded_path.exists():
-            downloaded_path.rename(local_path)
-            logging.info(f"Moved to {local_path}")
-
+    shutil.rmtree(output_dir / "_download", ignore_errors=True)
     logging.info(f"NeuroRVQ downloaded to {output_dir}")
-
-# NEURORVQ_FILES = [
-#     "pretrained_models/foundation_models/NeuroRVQ_EMG_foundation_model_v1.pt"
-# ]
-
-# def download_neurorvq():
-#     """
-#     Downloads NeuroRVQ checkpoints from HuggingFace Hub.
-#     Repo: https://huggingface.co/ntinosbarmpas/NeuroRVQ
-#     """
-#     try:
-#         from huggingface_hub import hf_hub_download
-#     except ImportError:
-#         raise ImportError("huggingface_hub is required. Install with: pip install huggingface_hub")
-
-#     logging.info("Downloading NeuroRVQ from HuggingFace...")
-#     for filename in NEURORVQ_FILES:
-#         # Check if already downloaded — hf_hub_download saves relative to local_dir
-#         local_path = PRETRAINED_DIR / "NeuroRVQ" / filename
-#         local_path = PRETRAINED_DIR.parent / filename
-#         if local_path.exists():
-#             logging.info(f"Already exists: {local_path}, skipping.")
-#             continue
-
-#         logging.info(f"Downloading {filename}...")
-#         hf_hub_download(
-#             repo_id="ntinosbarmpas/NeuroRVQ",
-#             filename=filename,
-#             local_dir=str(PRETRAINED_DIR.parent),  # saves to ./pretrained_models/NeuroRVQ/...
-#         )
-
-#     logging.info(f"NeuroRVQ downloaded to {PRETRAINED_DIR / 'NeuroRVQ'}")
 
 
 # ------------------------------------------------------------------ #

@@ -14,6 +14,9 @@ Usage:
     % python -m torch.distributed.run   --nproc_per_node=4 -m scripts.main --config-name other_config
     % python -m torch.distributed.run   --nproc_per_node=4 -m scripts.main +experiment=test
 
+Authors:
+    Will Raftery
+
 Date:
     31/07/2025
 """
@@ -57,7 +60,8 @@ def get_max_batch_size(cfg, distributed, device, rank, local_rank, mode="train")
     logging.info(f"Found max batch size of {per_gpu_batch_size} per GPU in {mode} mode with world size {world_size}.")
     del finder
     gc.collect()
-    torch.cuda.empty_cache()
+    if device.type == 'cuda':
+        torch.cuda.empty_cache()
     return per_gpu_batch_size
 
 
@@ -127,7 +131,6 @@ def main(cfg=None):
     distributed, device, rank, local_rank = setup_distributed(ddp_debug_mode=ddp_debug_mode)
     is_main = (rank == 0)
     
-    logging.info(f"Rank {rank}, Local Rank {local_rank}, Device {device}, Distributed {distributed}")
 
     # 3. setup logging and results, config, figures etc. saving directory
     # Only the main process should log to console
@@ -135,10 +138,8 @@ def main(cfg=None):
         prevent_logging()
 
     experiment_dir = get_experiment_directory(experiment_name=experiment_name, save_flag=save_experiment)
-    train_dir = setup_save_dir(cfg, experiment_dir=experiment_dir, overwrite=True, mode='train', is_main_process=is_main)
-    eval_dir = setup_save_dir(cfg, experiment_dir=experiment_dir, overwrite=True, mode='eval', is_main_process=is_main)
 
-
+    logging.info(f"Rank {rank}, Local Rank {local_rank}, Device {device}, Distributed {distributed}")
 
      # 4. Setup weights and biases logging
     if is_main and use_wandb:
@@ -163,6 +164,7 @@ def main(cfg=None):
         # Save config after batch-size discovery, before training
         OmegaConf.save(cfg, experiment_dir / "config.yaml")
 
+        train_dir = setup_save_dir(cfg, experiment_dir=experiment_dir, overwrite=True, mode='train', is_main_process=is_main)
         trainer = Trainer(cfg, distributed, device, rank, local_rank, save_dir=train_dir)
         train_results = trainer.train()
         logging.info(f"Training completed with results: {train_results}")
@@ -170,12 +172,14 @@ def main(cfg=None):
         # Clear GPU memory before evaluation
         del trainer
         gc.collect()
-        torch.cuda.empty_cache()
+        if device.type == 'cuda':
+            torch.cuda.empty_cache()
 
         if find_batch_size:
             per_gpu_batch_size = get_max_batch_size(cfg, distributed, device, rank, local_rank, mode="eval")
             cfg.data.batch_size = per_gpu_batch_size
 
+        eval_dir = setup_save_dir(cfg, experiment_dir=experiment_dir, overwrite=True, mode='eval', is_main_process=is_main)
         evaluator = Evaluator(cfg, distributed, device, rank, local_rank, save_dir=eval_dir)
         eval_results = evaluator.evaluate()
         logging.info(f"Evaluation completed with results: {eval_results}")
@@ -195,6 +199,10 @@ def main(cfg=None):
             dist.barrier()
             dist.destroy_process_group()
             logging.info("Distributed process group destroyed.")
+
+        # Remove log handlers to prevent duplicate logs in subsequent runs
+        for handler in logging.root.handlers[:]:
+            logging.root.removeHandler(handler)
 
     return {"train_results": train_results, "eval_results": eval_results}
     
