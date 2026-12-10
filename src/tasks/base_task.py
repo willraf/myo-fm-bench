@@ -52,6 +52,20 @@ class BaseTask(ABC):
     def eval(self):
         for m in self.modules():
             m.eval()
+
+    def set_dataset_meta(self, dataset_meta: dict) -> None:
+        """
+        Receives dataset-level metadata from the Trainer after dataset initialisation.
+        
+        The task uses what it needs from dataset_meta and ignores the rest.
+        Subclasses that require modality stats or other dataset-level information
+        should override this method.
+
+        Args:
+            dataset_meta: dict returned by dataset.get_meta(), containing
+                        keys like 'modality_stats', 'root_key', etc.
+        """
+        self.dataset_meta = dataset_meta  
     
     # Static methods 
 

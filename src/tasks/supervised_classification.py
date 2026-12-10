@@ -5,6 +5,9 @@ Task for training a model on a classification task
 Usage:
 
 
+Authors:
+    Will Raftery
+
 Date:
     29/07/2026
 """

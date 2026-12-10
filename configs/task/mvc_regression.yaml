@@ -1,0 +1,26 @@
+# @package _global_
+task:
+  name: mvc_regression
+  target_field: force
+  learning_rate: 0.0001
+  weight_decay: 0.001
+  warmup_epochs: 10
+  use_amp: True
+  freeze_backbone: False
+  from_scratch: False
+
+model:
+  wrapper:
+    n_outputs: ${data.num_force}
+
+batch_size_finder:
+  min_batch_size: 32
+  max_batch_size: 256
+  base_batch_size: 128
+  base_learning_rate: 0.001
+
+data:
+  run_modality_filters:
+    - force   
+  timeseries_keys: 
+    - force    

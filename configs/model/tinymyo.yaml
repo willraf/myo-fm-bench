@@ -29,6 +29,8 @@ model:
     reg_target_len: 500
     ###
     return_latent: True
+    # Not needed for the model, but needed for subject adversarial training
+    # final_embedding_dim: 192
 
   wrapper:
     # Parameters needed to construct the BioFMWrapper
@@ -39,8 +41,31 @@ model:
     sample_rate: ${model.sample_rate}
     window_duration: ${data.window_duration}
 
+## Original preprocessing pipeline for TinyMyo (from paper)
+# data:
+#   # Band pass filter, notch filter, per channel z score normalisation (same as tinymyo paper)
+#   transforms:
+#     train:
+#       - ${transforms.standardise}
+#       - ${transforms.band_pass}
+#       - ${transforms.notch_filter}
+#       - ${transforms.per_channel_z_score_normalise}
+#       - ${transforms.resample}
+#       - ${transforms.random_scale}
+#       - ${transforms.channel_dropout}
+      
+#     val:
+#       - ${transforms.standardise}
+#       - ${transforms.band_pass}
+#       - ${transforms.notch_filter}
+#       - ${transforms.per_channel_z_score_normalise}
+#       - ${transforms.resample}
+
+#     test: ${data.transforms.val}
+
+
+# Best Preprocessing Pipeline for TinyMyo (from my ablations)
 data:
-  # Band pass filter, notch filter, per channel z score normalisation (same as tinymyo paper)
   transforms:
     train:
       - ${transforms.standardise}

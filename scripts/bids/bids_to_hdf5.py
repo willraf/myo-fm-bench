@@ -6,14 +6,10 @@ Supports modalities: EMG, EEG, Motion (ACCEL, GYRO, ORNT/quaternion, JNTANG)
 Enforces: subject --> session --> run --> modality hierarchy
 
 Usage:
-    DEPRICATED:
-    python -m scripts.bids.bids_to_hdf5 \
-        --bids_dir data/ninapro_db5_bids/ \
-        --output_path data/ninapro_db5_bids/ninapro_db5.hdf5 \
-        --dataset_name ninapro_db5
-
     $ python scripts/bids/bids_to_hdf5.py --config scripts/bids/bids_to_hdf5.yaml 
 
+Authors:
+    Will Raftery
 Date:
     11/05/2026
 """
@@ -24,14 +20,13 @@ import logging
 from pathlib import Path
 
 import h5py
-import mne
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
 import pyedflib
 import re
 
-from dataclasses import dataclass, field, InitVar
+from dataclasses import dataclass, field
 from omegaconf import OmegaConf
 
 
@@ -39,7 +34,6 @@ from omegaconf import OmegaConf
 # Constants — metadata keys to carry through to HDF5
 # ---------------------------------------------------------------------------
 
-# participants.tsv column → HDF5 subject attr key
 PARTICIPANT_ATTR_MAP = {
     'age':                   'age',
     'sex':                   'sex',
@@ -49,16 +43,166 @@ PARTICIPANT_ATTR_MAP = {
     'forearm_circumference': 'forearm_circumference',
 }
 
-# BIDS sidecar JSON key → HDF5 run/modality attr key
 SIDECAR_ATTR_MAP = {
-    'SamplingFrequency':  'sample_rate',
-    'TaskName':           'task_name',
-    'Manufacturer':       'manufacturer',
+    'SamplingFrequency':      'sample_rate',
+    'TaskName':               'task_name',
+    'Manufacturer':           'manufacturer',
     'ManufacturersModelName': 'sensor_type',
 }
 
-# Modality suffixes this script handles
 HANDLED_SUFFIXES = {'emg', 'eeg', 'motion'}
+
+
+# ---------------------------------------------------------------------------
+# Events pre-processing
+# ---------------------------------------------------------------------------
+
+def preprocess_events(events_df: pd.DataFrame, cfg) -> pd.DataFrame:
+    """
+    Normalise a raw events DataFrame according to dataset-specific config rules
+    before it is passed to reconstruct_timeseries_events or segment_run.
+
+    Supported operations (all optional, driven by config):
+
+    1. column_rename:
+       Rename columns before any other processing.
+       Useful when a dataset uses non-standard column names.
+       e.g.  column_rename: {value: trial_type}
+             → renames the 'value' column to 'trial_type'
+
+    2. filter_col / filter_val:
+       Keep only rows where filter_col == filter_val.
+       Applied after renaming so you can filter on a renamed column.
+       e.g.  filter_col: trial_type
+             filter_val: keystroke
+
+    3. label_encoding:
+       Map string values in a column to integer class indices.
+       Required when the target label column contains strings
+       (e.g. key characters) rather than integers.
+
+       Two modes:
+         a) vocab provided explicitly:
+              label_encoding:
+                col: key
+                target_col: key_id        # new integer column name
+                vocab: [a, b, c, ...]     # index 0 = 'a', 1 = 'b', etc.
+
+         b) vocab inferred from data (sorted unique values):
+              label_encoding:
+                col: key
+                target_col: key_id
+                # no vocab → sorted(unique values) used as vocab
+
+       Rows whose value is not in the vocab are dropped with a warning.
+
+    Args:
+        events_df: Raw events DataFrame loaded from events.tsv
+        cfg:       OmegaConf config node (the top-level conversion config)
+
+    Returns:
+        Normalised DataFrame ready for downstream processing.
+    """
+    if events_df is None or events_df.empty:
+        return events_df
+
+    df = events_df.copy()
+
+    ep_cfg = cfg.get('events_preprocessing')
+    if ep_cfg is None:
+        return df
+
+    # ------------------------------------------------------------------
+    # 1. Column renaming
+    # ------------------------------------------------------------------
+    rename_map = ep_cfg.get('column_rename')
+    if rename_map:
+        rename_map = dict(rename_map)   # OmegaConf → plain dict
+        missing = [k for k in rename_map if k not in df.columns]
+        if missing:
+            logging.warning(f"events_preprocessing.column_rename: columns not found "
+                            f"and will be skipped: {missing}")
+        df = df.rename(columns={k: v for k, v in rename_map.items() if k in df.columns})
+        logging.debug(f"  Events columns after rename: {list(df.columns)}")
+
+    # ------------------------------------------------------------------
+    # 2. Row filtering
+    # ------------------------------------------------------------------
+    filter_col = ep_cfg.get('filter_col')
+    filter_val = ep_cfg.get('filter_val')
+    if filter_col and filter_val:
+        if filter_col not in df.columns:
+            logging.warning(f"events_preprocessing.filter_col '{filter_col}' not found "
+                            f"in events columns {list(df.columns)} — no rows filtered")
+        else:
+            before = len(df)
+            df = df[df[filter_col] == filter_val].reset_index(drop=True)
+            logging.debug(f"  Events filtered on {filter_col}=={filter_val!r}: "
+                          f"{before} → {len(df)} rows")
+
+    # ------------------------------------------------------------------
+    # 3. Label encoding  (string column → integer class index)
+    # ------------------------------------------------------------------
+    enc_cfg = ep_cfg.get('label_encoding')
+    if enc_cfg:
+        src_col    = enc_cfg.get('col')
+        target_col = enc_cfg.get('target_col', src_col)
+        vocab      = list(enc_cfg.get('vocab')) if enc_cfg.get('vocab') else None
+
+        if src_col not in df.columns:
+            logging.warning(f"events_preprocessing.label_encoding: source column "
+                            f"'{src_col}' not found — skipping encoding")
+        else:
+            if vocab is None:
+                vocab = sorted(df[src_col].dropna().unique().tolist())
+                logging.info(f"  Label encoding: inferred vocab of {len(vocab)} "
+                             f"classes from '{src_col}' column")
+
+            str_to_idx = {v: i for i, v in enumerate(vocab)}
+
+            # Drop rows whose label is not in vocab
+            unknown_mask = ~df[src_col].isin(str_to_idx)
+            if unknown_mask.any():
+                unknown_vals = df.loc[unknown_mask, src_col].unique().tolist()
+                logging.warning(f"  Label encoding: dropping {unknown_mask.sum()} rows "
+                                f"with unknown '{src_col}' values: {unknown_vals[:10]}")
+                df = df[~unknown_mask].reset_index(drop=True)
+
+            df[target_col] = df[src_col].map(str_to_idx).astype(int)
+
+            # Store the vocab as a dataset-level attribute so it can be
+            # recovered later for decoding predictions back to characters.
+            # We attach it to the DataFrame as a non-standard attribute so
+            # write_vocab_to_hdf5() can pick it up after the main loop.
+            df.attrs['_label_vocab'] = {target_col: vocab}
+
+            logging.info(f"  Label encoding: '{src_col}' → '{target_col}' "
+                         f"({len(vocab)} classes). "
+                         f"Example: {list(str_to_idx.items())[:5]}")
+
+    return df
+
+
+def write_vocab_to_hdf5(root: h5py.Group, col: str, vocab: list[str]):
+    """
+    Persist a label vocabulary (list of strings) as an HDF5 dataset under
+    root/vocabs/<col>, so that integer predictions can be decoded later.
+
+    Args:
+        root:  Root HDF5 group for the dataset
+        col:   Column name the vocab belongs to (e.g. 'key_id')
+        vocab: Ordered list of string labels; index == integer class id
+    """
+    vocabs_group = root.require_group('vocabs')
+    if col in vocabs_group:
+        return  # already written (multiple runs share the same vocab)
+    dt = h5py.special_dtype(vlen=str)
+    ds = vocabs_group.create_dataset(col, data=np.array(vocab, dtype=object), dtype=dt)
+    ds.attrs['description'] = (
+        f"Vocabulary for label column '{col}'. "
+        f"Index i corresponds to string label vocab[i]."
+    )
+    logging.info(f"  Vocab written to HDF5: vocabs/{col} ({len(vocab)} classes)")
 
 
 # ---------------------------------------------------------------------------
@@ -90,9 +234,10 @@ def load_sidecar_json(path: Path) -> dict:
 
 def load_events_tsv(path: Path) -> pd.DataFrame | None:
     """Load a BIDS events.tsv, return None if missing."""
-    if path.exists():
+    if path and path.exists():
         return pd.read_csv(path, sep='\t')
-    print(f"Warning: No events.tsv found at {path} — skipping event parsing for this run.")
+    if path:
+        logging.warning(f"No events.tsv found at {path} — skipping event parsing for this run.")
     return None
 
 
@@ -105,166 +250,36 @@ def load_channels_tsv(path: Path) -> pd.DataFrame | None:
     return None
 
 
-def resolve_sidecar(data_dir: Path, data_entities: dict) -> Path | None:
+def resolve_sidecar(data_dir: Path, data_entities: dict) -> dict:
     """
     Resolve the most specific sidecar JSON file for a given data file based on BIDS inheritance.
 
     Args:
-        dir: Directory to search for sidecar JSONs (e.g. subject/session/modality folder)
+        data_dir: Directory to search for sidecar JSONs (e.g. subject/session/modality folder)
         data_entities: Dict of BIDS entities parsed from the data file name (e.g. {'sub': '01', 'ses': '01', 'task': 'ExerciseB'})
+
+    Returns:
+        dict: Parsed JSON attributes from sidecar file
     """
     suffix = data_entities.get('suffix', 'unknown')
     sidecar_fpath = None
 
     while sidecar_fpath is None:
-        sidecar_fpath = get_inheritance_fpath(data_dir, data_entities, suffix=suffix, ext='.json')
+        sidecar_fpath = get_inheritance_fpath(data_dir, data_entities,
+                                              suffix=suffix, ext='.json')
+        # Check if we've reached the root of the BIDS dataset by looking for participants.tsv
         if (data_dir / 'participants.tsv').exists():
             break
         data_dir = data_dir.parent
-        # Check if we've reached the root of the BIDS dataset by looking for participants.tsv
 
 
     if sidecar_fpath is None:
-        raise FileNotFoundError(f"No sidecar JSON found for {data_entities} in {data_dir} or any parent directories")
+        raise FileNotFoundError(
+            f"No sidecar JSON found for {data_entities} in {data_dir} "
+            f"or any parent directories"
+        )
 
     return load_sidecar_json(sidecar_fpath)
-
-
-# def resolve_sidecar(bids_dir: Path, subject: str, session: str | None,
-#                     suffix: str, entities: dict) -> dict:
-#     """
-#     Resolve BIDS sidecar JSON with inheritance.
-    
-#     BIDS inheritance works by walking UP the directory tree from the file,
-#     merging JSONs at each level. More specific (closer to file) wins.
-    
-#     At each directory level, valid sidecar filenames are built from
-#     optional entity combinations in this order:
-#         [sub]-[ses]-[task]-[acq]-[run]-[tracksys]-[suffix].json
-    
-#     Inheritance order (least → most specific):
-#         root → sub/ → sub/ses/ → sub/ses/modality/ (file-level)
-#     """
-#     merged = {}
-
-#     def _load_and_merge(path: Path):
-#         """Load JSON at path and merge into accumulated dict. 
-#         More specific keys already in merged are NOT overwritten."""
-#         data = load_sidecar_json(path)
-#         if data:
-#             logging.debug(f"  Loaded sidecar: {path}")
-#         merged.update({k: v for k, v in data.items() if k not in merged})
-
-#     # ------------------------------------------------------------------
-#     # Build ordered list of candidate sidecar filenames at a given dir.
-#     # BIDS spec: entities are included only if present, in canonical order.
-#     # More entities = more specific = checked last = wins on conflict.
-#     # ------------------------------------------------------------------
-#     def candidate_sidecars(directory: Path, 
-#                            include_sub: bool = False,
-#                            include_ses: bool = False) -> list[Path]:
-#         """
-#         Generate candidate sidecar paths at a directory level,
-#         ordered from least to most specific.
-#         """
-#         # Canonical BIDS entity order for sidecar matching
-#         # Only include entities that are present in this file's entities dict
-#         sub     = entities.get('sub')
-#         ses     = entities.get('ses')
-#         task    = entities.get('task')
-#         acq     = entities.get('acq')
-#         run     = entities.get('run')
-#         tracksys = entities.get('tracksys')
-
-#         # Build entity combinations from least to most specific
-#         # Each tuple is a sequence of (key, value) pairs to include
-#         candidates = []
-
-#         # 1. Suffix only — least specific, applies to all files of this type
-#         candidates.append([])
-
-#         # 2. Task only
-#         if task:
-#             candidates.append([('task', task)])
-
-#         # 3. Acq only
-#         if acq:
-#             candidates.append([('acq', acq)])
-
-#         # 4. Task + acq
-#         if task and acq:
-#             candidates.append([('task', task), ('acq', acq)])
-
-#         # 5. Task + run
-#         if task and run:
-#             candidates.append([('task', task), ('run', run)])
-
-#         # 6. Task + tracksys (motion-specific)
-#         if task and tracksys:
-#             candidates.append([('task', task), ('tracksys', tracksys)])
-
-#         # 7. Task + acq + run
-#         if task and acq and run:
-#             candidates.append([('task', task), ('acq', acq), ('run', run)])
-
-#         # 8. Task + acq + tracksys
-#         if task and acq and tracksys:
-#             candidates.append([('task', task), ('acq', acq), ('tracksys', tracksys)])
-
-#         # 9. Full specificity — all present entities
-#         full = []
-#         if include_sub and sub: full.append(('sub', sub))
-#         if include_ses and ses: full.append(('ses', ses))
-#         if task:                full.append(('task', task))
-#         if acq:                 full.append(('acq', acq))
-#         if run:                 full.append(('run', run))
-#         if tracksys:            full.append(('tracksys', tracksys))
-#         if full not in candidates:
-#             candidates.append(full)
-
-#         # Build actual paths
-#         paths = []
-#         for entity_pairs in candidates:
-#             if entity_pairs:
-#                 fname = '_'.join(f'{k}-{v}' for k, v in entity_pairs) + f'_{suffix}.json'
-#             else:
-#                 fname = f'{suffix}.json'
-#             paths.append(directory / fname)
-
-#         return paths
-
-#     # ------------------------------------------------------------------
-#     # Walk from least to most specific, loading and merging at each level
-#     # ------------------------------------------------------------------
-
-#     # 1. Root level — no subject/session prefix
-#     for path in candidate_sidecars(bids_dir):
-#         _load_and_merge(path)
-
-#     # 2. Subject level — files prefixed with sub-XX
-#     sub_dir = bids_dir / subject
-#     for path in candidate_sidecars(sub_dir, include_sub=True):
-#         _load_and_merge(path)
-
-#     # 3. Session level — files prefixed with sub-XX_ses-XX
-#     if session:
-#         ses_dir = sub_dir / session
-#         for path in candidate_sidecars(ses_dir, include_sub=True, include_ses=True):
-#             _load_and_merge(path)
-
-#         # 4. Modality folder level — most specific
-#         # BIDS stores data files in modality subfolders (emg/, motion/, eeg/ etc.)
-#         modality_dir = ses_dir / suffix
-#         for path in candidate_sidecars(modality_dir, include_sub=True, include_ses=True):
-#             _load_and_merge(path)
-
-#     else:
-#         # No session — modality folder is directly under subject
-#         modality_dir = sub_dir / suffix
-#         for path in candidate_sidecars(modality_dir, include_sub=True):
-#             _load_and_merge(path)
-
-#     return merged
 
 
 def write_subject_attrs(subject_group: h5py.Group, participant_row: dict,
@@ -299,16 +314,15 @@ def write_sidecar_attrs(group: h5py.Group, sidecar: dict):
 # EDF signal reading
 # ---------------------------------------------------------------------------
 
-def read_edf(edf_path: Path, channels_tsv: pd.DataFrame | None = None
-             ) -> dict[str, np.ndarray]:
+def read_edf(edf_path: Path,
+             channels_tsv: pd.DataFrame | None = None) -> dict[str, np.ndarray]:
     """
-    Read an EDF file using. Returns a dict mapping modality group name
+    Read an EDF file. Returns a dict mapping modality group name
     to (T, C) float32 array.
 
     If channels_tsv is provided, uses the 'type' column to route channels
     into separate arrays. Otherwise puts everything under the file suffix.
     """
-
     f = pyedflib.EdfReader(str(edf_path))
     n = f.signals_in_file
     ch_names = f.getSignalLabels()
@@ -326,7 +340,6 @@ def read_edf(edf_path: Path, channels_tsv: pd.DataFrame | None = None
     # Match channel names from edf file to channels.tsv rows to get channel type (e.g. emg, ecg, emg)
     # Route channels by type using channels.tsv
     type_col = channels_tsv['type'].str.upper() if 'type' in channels_tsv.columns else None
-
     if type_col is None:
         suffix = edf_path.stem.split('_')[-1]
         return {suffix: data}
@@ -335,17 +348,17 @@ def read_edf(edf_path: Path, channels_tsv: pd.DataFrame | None = None
     for ch_idx, ch_name in enumerate(ch_names):
         # Find this channel in channels.tsv
         if ch_idx >= len(channels_tsv):
-            logging.warning(f"Channel index {ch_idx} out of bounds for channels.tsv with {len(channels_tsv)} rows")
+            logging.warning(f"Channel index {ch_idx} out of bounds for channels.tsv "
+                            f"with {len(channels_tsv)} rows")
             continue
-    
+
         row = channels_tsv[channels_tsv['name'] == ch_name]
         if row.empty:
-            ch_type = 'unknown'
-            ch_type = channels_tsv['type'].values[ch_idx].upper() if 'type' in channels_tsv.columns else 'unknown'
+            ch_type = (channels_tsv['type'].values[ch_idx].upper()
+                       if 'type' in channels_tsv.columns else 'unknown')
         else:
             ch_type = row['type'].values[0].upper()
 
-        # Map BIDS type to HDF5 group name
         group_name = ch_type.lower()
 
         if group_name not in result:
@@ -360,8 +373,8 @@ def read_edf(edf_path: Path, channels_tsv: pd.DataFrame | None = None
 # Motion TSV reading
 # ---------------------------------------------------------------------------
 
-def read_motion_tsv(tsv_path: Path, channels_tsv: pd.DataFrame | None
-                    ) -> dict[str, np.ndarray]:
+def read_motion_tsv(tsv_path: Path,
+                    channels_tsv: pd.DataFrame | None) -> dict[str, np.ndarray]:
     """
     Read a BIDS motion .tsv file and split by channel type.
     Returns dict mapping HDF5 group name → (T, C) float32 array.
@@ -394,8 +407,7 @@ def read_motion_tsv(tsv_path: Path, channels_tsv: pd.DataFrame | None
 # ---------------------------------------------------------------------------
 
 def write_modality(run_group: h5py.Group, group_name: str,
-                   data: np.ndarray, sidecar: dict,
-                   origin_path: str):
+                   data: np.ndarray, sidecar: dict, origin_path: str):
     """
     Write a single modality array to a run group with standardised attrs.
 
@@ -414,20 +426,19 @@ def write_modality(run_group: h5py.Group, group_name: str,
     if sample_rate is not None:
         ds.attrs['sample_rate'] = int(sample_rate)
 
-    # Sensor type
     sensor_type = sidecar.get('ManufacturersModelName') or sidecar.get('Manufacturer')
     if sensor_type:
         ds.attrs['sensor_type'] = sensor_type
 
-    # Units
     if 'Units' in sidecar:
-        ds.attrs['units'] = sidecar.get('Units')
+        ds.attrs['units'] = sidecar['Units']
 
     ds.attrs['n_samples'] = data.shape[0]
-    if len(data.shape) > 1: 
+    if data.ndim > 1:
         ds.attrs['n_channels'] = data.shape[1]
 
-    ds.attrs['recording_duration'] = data.shape[0] / sample_rate if sample_rate else 'n/a'
+    ds.attrs['recording_duration'] = (data.shape[0] / sample_rate
+                                      if sample_rate else 'n/a')
 
 
 # ---------------------------------------------------------------------------
@@ -435,16 +446,20 @@ def write_modality(run_group: h5py.Group, group_name: str,
 # ---------------------------------------------------------------------------
 
 def reconstruct_timeseries_events(events_df: pd.DataFrame,
-                                    n_samples: int,
-                                    sample_rate: int,
-                                    timeseries_cols: set[str],
-                                    preferred_trial_type: str = None
-                                    ) -> dict[str, np.ndarray]:
+                                  n_samples: int,
+                                  sample_rate: int,
+                                  timeseries_cols: set[str],
+                                  preferred_trial_type: str = None
+                                  ) -> dict[str, np.ndarray]:
     """
     Reconstruct dense (T,) label arrays from a sparse BIDS events DataFrame.
 
     For each event row, fills samples [sample_onset : sample_onset + sample_duration]
-    with the event's label value. Gaps between events are filled with 0 (rest).
+    with the event's integer label value. Gaps are filled with 0 (rest/null).
+
+    Note: all values in timeseries_cols must be integer-castable. Use
+    events_preprocessing.label_encoding in the config to convert string
+    columns (e.g. key characters) to integer indices before this step.
 
     Args:
         events_df:            Parsed events.tsv DataFrame
@@ -470,23 +485,22 @@ def reconstruct_timeseries_events(events_df: pd.DataFrame,
     else:
         filtered = events_df
 
-    # Only reconstruct columns that exist in the dataframe
     cols_to_reconstruct = timeseries_cols & set(filtered.columns)
     if not cols_to_reconstruct:
-        logging.warning(f"None of {timeseries_cols} found in events.tsv columns: {list(filtered.columns)}")
+        logging.warning(f"None of {timeseries_cols} found in events columns: "
+                        f"{list(filtered.columns)}")
         return {}
 
-    # Determine sample indices — prefer 'sample' column (lossless) over onset/sample_rate
-    if 'sample' in filtered.columns and 'sample_duration' in filtered.columns:
-        use_sample_cols = True
-    elif 'onset' in filtered.columns and 'duration' in filtered.columns:
-        use_sample_cols = False
-    else:
-        logging.warning("Events TSV has neither (sample, sample_duration) nor (onset, duration) columns")
+    use_sample_cols = ('sample' in filtered.columns and
+                       'sample_duration' in filtered.columns)
+    if not use_sample_cols and not ('onset' in filtered.columns and
+                                    'duration' in filtered.columns):
+        logging.warning("Events TSV has neither (sample, sample_duration) "
+                        "nor (onset, duration) columns")
         return {}
 
-    # Initialise timeseries arrays — default 0 (rest)
-    timeseries = {col: np.zeros(n_samples, dtype=np.int32) for col in cols_to_reconstruct}
+    timeseries = {col: np.zeros(n_samples, dtype=np.int32)
+                  for col in cols_to_reconstruct}
 
     for _, row in filtered.iterrows():
         # Get sample indices
@@ -498,7 +512,6 @@ def reconstruct_timeseries_events(events_df: pd.DataFrame,
             dur   = round(float(row['duration']) * sample_rate)
 
         end = min(start + dur, n_samples)
-
         if start >= n_samples:
             continue    # event starts after signal ends — skip
 
@@ -510,23 +523,28 @@ def reconstruct_timeseries_events(events_df: pd.DataFrame,
 
     return timeseries
 
-def parse_events(events_df: pd.DataFrame, 
-                              run_group: h5py.Group,
-                              n_samples: int,
-                              sample_rate: int,
-                              timeseries_cols: set[str],
-                              preferred_trial_type: str = None):
+
+def parse_events(events_df: pd.DataFrame,
+                 run_group: h5py.Group,
+                 n_samples: int,
+                 sample_rate: int,
+                 timeseries_cols: set[str],
+                 preferred_trial_type: str = None):
     """
     Extract timeseries events from events_df and write as datasets under run_group.
     """
     if events_df is None:
         return
 
-    timeseries_arrays = reconstruct_timeseries_events(events_df, n_samples, sample_rate, timeseries_cols, preferred_trial_type)
+    timeseries_arrays = reconstruct_timeseries_events(
+        events_df, n_samples, sample_rate,
+        timeseries_cols, preferred_trial_type
+    )
 
     for col, arr in timeseries_arrays.items():
         if col in run_group:
-            logging.warning(f"  Label dataset '{col}' already exists in {run_group.name} — skipping")
+            logging.warning(f"  Label dataset '{col}' already exists in "
+                            f"{run_group.name} — skipping")
             continue
 
         sidecar = {
@@ -536,11 +554,12 @@ def parse_events(events_df: pd.DataFrame,
             'n_samples': n_samples,
             'recording_duration': n_samples / sample_rate if sample_rate else 'n/a',
         }
-
-        write_modality(run_group, col, arr, sidecar=sidecar, origin_path=f"{run_group.name}/events.tsv")
+        write_modality(run_group, col, arr, sidecar=sidecar,
+                       origin_path=f"{run_group.name}/events.tsv")
 
         logging.debug(f"  Written dense label: {col} shape={arr.shape} "
                       f"unique={np.unique(arr)}")
+
 
 # ---------------------------------------------------------------------------
 # Core BIDS entity parsing
@@ -548,9 +567,10 @@ def parse_events(events_df: pd.DataFrame,
 
 def parse_bids_filename(stem: str) -> dict:
     """
-    Parse a BIDS filename stem into entity key-value pairs using regex.
-    e.g. "sub-01_ses-01_task-ExerciseB_run-01_emg.edf"
-    → {'sub': '01', 'ses': '01', 'task': 'ExerciseB', 'run': '01', 'suffix': 'emg', 'ext': '.edf'}
+    Parse a BIDS filename stem into entity key-value pairs.
+    e.g. "sub-01_ses-01_task-ExerciseB_run-01_emg"
+    → {'sub': '01', 'ses': '01', 'task': 'ExerciseB', 'run': '01',
+       'suffix': 'emg', 'ext': ''}
     """
     pattern = re.compile(
         r'^'
@@ -562,15 +582,12 @@ def parse_bids_filename(stem: str) -> dict:
         r'(?:run-(?P<run>[a-zA-Z0-9]+)_)?'
         r'(?:recording-(?P<recording>[a-zA-Z0-9]+)_)?'
         r'(?P<suffix>[a-zA-Z0-9]+)'
-        r'(?P<ext>\.[a-zA-Z0-9]+)$'
+        r'(?P<ext>\.[a-zA-Z0-9]+)?$'
     )
     match = pattern.match(stem)
     if not match:
         raise ValueError(f"Filename stem '{stem}' does not match expected BIDS pattern")
-
-    entities = {k: v for k, v in match.groupdict().items() if v is not None}
-    return entities
-
+    return {k: v for k, v in match.groupdict().items() if v is not None}
 
 
 def get_hdf5_keys(entities: dict, run_counter: dict) -> tuple[str, str, str]:
@@ -582,8 +599,6 @@ def get_hdf5_keys(entities: dict, run_counter: dict) -> tuple[str, str, str]:
     """
     
     subject_key = f"sub-{entities['sub']}"
-
-    # Session — use ses entity if present, otherwise synthesise session-01
     session_key = f"ses-{entities['ses']}" if 'ses' in entities else 'ses-01'
 
     # Each combination of subject/session/task/run should map to a unique run key.
@@ -604,6 +619,50 @@ def get_hdf5_keys(entities: dict, run_counter: dict) -> tuple[str, str, str]:
     return subject_key, session_key, run_key
 
 
+def get_inheritance_fpath(dir: Path, data_entities: dict, suffix: str = 'channels', ext: str = '.tsv') -> Path | None:
+    """
+    Find the most specific file in dir matching the given entities and regex.
+
+    Args:
+        dir: Directory to search
+        data_entities: Dict of BIDS entities to match, parsed from data file name e.g. {'sub': '01', 'ses': '01', 'task': 'ExerciseB'}
+        regex: Compiled regex pattern to extract entities from candidate filenames
+        suffix: Expected suffix of the file (e.g. 'channels.tsv')
+        ext: Expected extension of the file (e.g. '.tsv')
+    """
+    candidates = list(dir.glob(f'*{suffix}{ext}'))
+
+    best_path  = None
+    best_score = -1
+
+    for fpath in candidates:
+        file_entities = parse_bids_filename(fpath.name)
+
+        score = 0
+        conflict = False
+
+        for key, val in file_entities.items():
+            if key in ['suffix', 'ext']:
+                continue
+
+            if key in data_entities:
+                if data_entities[key] == val:
+                    score += 1
+                else:
+                    conflict = True
+                    break
+
+        if conflict:
+            continue
+
+        if score > best_score:
+            best_score = score
+            best_path  = fpath
+
+    return best_path
+
+
+
 # ---------------------------------------------------------------------------
 # Split assignment
 # ---------------------------------------------------------------------------
@@ -622,7 +681,7 @@ def assign_splits(subject_ids: list[str],
 
     n = len(ids)
     n_train = max(1, round(n * train_ratio))
-    n_val   = max(1, round(n * val_ratio))
+    n_val = max(1, round(n * val_ratio))
 
     splits = {}
     for i, sid in enumerate(ids):
@@ -702,7 +761,7 @@ def segment_run(source_run: h5py.Group,
         filtered = filtered[~filtered[cfg.segment_col].isin(cfg.exclude_vals)]
 
     if filtered.empty:
-        logging.warning(f"No qualifying events in {source_run.name} after filtering — skipping")
+        logging.warning(f"No qualifying events in {source_run.name} — skipping")
         return
 
     # ------------------------------------------------------------------
@@ -736,10 +795,11 @@ def segment_run(source_run: h5py.Group,
     # ------------------------------------------------------------------
     for _, event_row in filtered.iterrows():
         onset = float(event_row['onset']) 
-        duration   = float(event_row['duration'])
+        duration = float(event_row['duration'])
 
         if duration < cfg.min_duration:
-            logging.debug(f"  Skipping short segment: {duration} s < {cfg.min_duration} s")
+            logging.debug(f"  Skipping short segment: {duration:.3f} s < "
+                          f"{cfg.min_duration} s")
             continue
 
         # ------------------------------------------------------------------
@@ -756,8 +816,8 @@ def segment_run(source_run: h5py.Group,
             if attr_key in source_run.attrs:
                 new_run.attrs[attr_key] = source_run.attrs[attr_key]
 
-        new_run.attrs['origin_path']   = source_run.attrs.get('origin_path', 'n/a')
-        new_run.attrs['source_run']    = source_run.name   # provenance — which run this came from
+        new_run.attrs['origin_path'] = source_run.attrs.get('origin_path', 'n/a')
+        new_run.attrs['source_run']  = source_run.name
 
         # ------------------------------------------------------------------
         # Write event columns as run attrs
@@ -767,9 +827,9 @@ def segment_run(source_run: h5py.Group,
                 val = event_row[col]
                 if pd.isna(val):
                     continue
-                if isinstance(val, (np.integer,)):
+                if isinstance(val, np.integer):
                     val = int(val)
-                elif isinstance(val, (np.floating,)):
+                elif isinstance(val, np.floating):
                     val = float(val)
                 new_run.attrs[col] = val
 
@@ -782,11 +842,9 @@ def segment_run(source_run: h5py.Group,
             if mod_sample_rate is None:
                 logging.warning(f"  No sample_rate for {src_ds.name} — cannot scale event times, skipping modality")
                 continue
-                
-            start = int(onset * mod_sample_rate)
-            end  = int((onset + duration) * mod_sample_rate)
-            end = min(end, src_ds.shape[0])  # ensure we don't go past the end of the recording
 
+            start = int(onset * mod_sample_rate)
+            end = min(int((onset + duration) * mod_sample_rate), src_ds.shape[0])
             sliced  = src_ds[start:end].astype(np.float32)
 
             new_ds = new_run.create_dataset(mod_key, data=sliced, compression='lzf')
@@ -796,7 +854,7 @@ def segment_run(source_run: h5py.Group,
                 new_ds.attrs[attr_key] = attr_val
 
             # Update n_samples to reflect the sliced length
-            new_ds.attrs['n_samples']          = sliced.shape[0]
+            new_ds.attrs['n_samples'] = sliced.shape[0]
             new_ds.attrs['recording_duration'] = sliced.shape[0] / mod_sample_rate
 
         logging.debug(f"  Created {new_run_key}: "
@@ -810,49 +868,6 @@ def segment_run(source_run: h5py.Group,
         source_run_name = source_run.name.split('/')[-1]
         del sess_group[source_run_name]
         logging.debug(f"  Deleted source run: {source_run_name}")
-
-
-def get_inheritance_fpath(dir: Path, data_entities: dict, suffix: str = 'channels', ext: str = '.tsv') -> Path | None:
-    """
-    Find the most specific file in dir matching the given entities and regex.
-
-    Args:
-        dir: Directory to search
-        data_entities: Dict of BIDS entities to match, parsed from data file name e.g. {'sub': '01', 'ses': '01', 'task': 'ExerciseB'}
-        regex: Compiled regex pattern to extract entities from candidate filenames
-        suffix: Expected suffix of the file (e.g. 'channels.tsv')
-        ext: Expected extension of the file (e.g. '.tsv')
-    """
-    candidates = list(dir.glob(f'*{suffix}{ext}'))
-
-    best_path  = None
-    best_score = -1
-
-    for fpath in candidates:
-        file_entities = parse_bids_filename(fpath.name)
-
-        score = 0
-        conflict = False
-
-        for key, val in file_entities.items():
-            if key in ['suffix', 'ext']:
-                continue
-
-            if key in data_entities:
-                if data_entities[key] == val:
-                    score += 1
-                else:
-                    conflict = True
-                    break
-
-        if conflict:
-            continue
-
-        if score > best_score:
-            best_score = score
-            best_path  = fpath
-
-    return best_path
 
 
 # ---------------------------------------------------------------------------
@@ -888,51 +903,25 @@ def convert_bids_to_hdf5(cfg):
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------
-    # 1. Load dataset-level metadata
+    # 1. Dataset-level metadata
     # ------------------------------------------------------------------
     participants = load_participants(bids_dir)
 
     # Assign inter-subject splits
     subject_ids = list(participants.keys()) or \
                    [p.name for p in sorted(bids_dir.glob('sub-*')) if p.is_dir()]
-    split_map = assign_splits(subject_ids, train_ratio, val_ratio, seed)
+    split_map    = assign_splits(subject_ids, train_ratio, val_ratio, seed)
 
-    logging.info(f"Found {len(subject_ids)} subjects. Splits: "
-                 f"{sum(v=='train' for v in split_map.values())} train / "
-                 f"{sum(v=='val'   for v in split_map.values())} val / "
-                 f"{sum(v=='test'  for v in split_map.values())} test")
+    logging.info(
+        f"Found {len(subject_ids)} subjects. Splits: "
+        f"{sum(v=='train' for v in split_map.values())} train / "
+        f"{sum(v=='val'   for v in split_map.values())} val / "
+        f"{sum(v=='test'  for v in split_map.values())} test"
+    )
 
     # ------------------------------------------------------------------
     # 2. Discover all data files
     # ------------------------------------------------------------------
-
-    # FOR  TESTING AGAINST NINAPRO
-    # TASK_SORT_ORDER = {
-    #     'ExerciseB': 1,   # E1 in filename
-    #     'ExerciseC': 2,   # E2 in filename
-    #     'ExerciseA': 3,   # E3 in filename
-    # }
-
-    # all_files = sorted(
-    #     bids_dir.rglob('sub-*.edf'),
-    #     key=lambda p: (
-    #         parse_bids_filename(p.stem).get('sub', ''),
-    #         parse_bids_filename(p.stem).get('ses', ''),
-    #         TASK_SORT_ORDER.get(parse_bids_filename(p.stem).get('task', ''), 99),
-    #     )
-    # ) + \
-    #             sorted(bids_dir.rglob('sub-*_motion.tsv')) + \
-    #             sorted(bids_dir.rglob('sub-*_motion.tsv.gz'))
-
-    # all_files = []
-    # for sub_dir in sorted(bids_dir.glob('sub-*')):
-    #     if not sub_dir.is_dir():
-    #         continue
-    #     all_files += sorted(sub_dir.rglob('*.edf'))
-    #     all_files += sorted(sub_dir.rglob('*_motion.tsv'))
-    #     all_files += sorted(sub_dir.rglob('*_motion.tsv.gz'))
-
-
     all_files = (
         sorted(bids_dir.glob('sub-*/**/sub-*.edf')) +
         sorted(bids_dir.glob('sub-*/**/sub-*_motion.tsv')) +
@@ -967,9 +956,9 @@ def convert_bids_to_hdf5(cfg):
             # --------------------------------------------------------------
             if subject_key not in root:
                 subj_group = root.create_group(subject_key)
-                participant_row = participants.get(subject_key, {})
-                inter_subject_split = split_map.get(subject_key, 'n/a')
-                write_subject_attrs(subj_group, participant_row, inter_subject_split)
+                write_subject_attrs(subj_group,
+                                    participants.get(subject_key, {}),
+                                    split_map.get(subject_key, 'n/a'))
                 subj_group.attrs['origin_path'] = str(fpath.parent)
             else:
                 subj_group = root[subject_key]
@@ -1022,7 +1011,7 @@ def convert_bids_to_hdf5(cfg):
             # Read signal data
             # --------------------------------------------------------------
             if fpath.suffix == '.edf':
-                modality_arrays = read_edf(fpath, channels_df)   
+                modality_arrays = read_edf(fpath, channels_df)
             elif suffix == 'motion':
                 modality_arrays = read_motion_tsv(fpath, channels_df)
             else:
@@ -1050,20 +1039,29 @@ def convert_bids_to_hdf5(cfg):
                 if (events_dir / 'participants.tsv').exists():
                     break
                 events_dir = events_dir.parent
-            
+
             events_df = load_events_tsv(events_tsv_path)
 
-            # --------------------------------------------------------------
-            # Parse events into run attrs
-            # --------------------------------------------------------------
+            # -------------------------------------------------------
+            # Pre-process events (column rename, filtering, encoding)
+            # -------------------------------------------------------
+            events_df = preprocess_events(events_df, cfg)
+
+            # If label encoding produced a vocab, persist it to HDF5
+            if events_df is not None and hasattr(events_df, 'attrs'):
+                for col, vocab in events_df.attrs.get('_label_vocab', {}).items():
+                    write_vocab_to_hdf5(root, col, vocab)
+
+            # Parse events into dense timeseries datasets
             if events_df is not None:
                 if primary_key in run_group:
                     n_samples = run_group[primary_key].shape[0]
                     if sample_rate == 0:
-                        sample_rate = run_group[primary_key].attrs.get('sample_rate', 1000)
-                        logging.warning(f"Sample rate not found in sidecar or run attrs for {run_group.name} — using {sample_rate} from primary modality {primary_key}")
-                        print(sample_rate)
-                    
+                        sample_rate = int(run_group[primary_key].attrs.get('sample_rate', 1000))
+                        logging.warning(
+                            f"Sample rate not in sidecar for {run_group.name} — "
+                            f"using {sample_rate} from '{primary_key}'"
+                        )
                     parse_events(
                         events_df=events_df,
                         run_group=run_group,
@@ -1078,7 +1076,9 @@ def convert_bids_to_hdf5(cfg):
         logging.info(f"Conversion complete → {output_path}")
         logging.info(f"Root groups: {list(root.keys())[:5]}...")
 
-
+    # ------------------------------------------------------------------
+    # 4. Optional segmentation pass
+    # ------------------------------------------------------------------
     if segment_on_events:
         seg_cfg = SegmentationConfig(**cfg.event_segmenation)
         logging.info("Running segmentation pass...")
@@ -1090,7 +1090,7 @@ def convert_bids_to_hdf5(cfg):
                 subj_group = root[subj_key]
                 for sess_key in subj_group.keys():
                     sess_group = subj_group[sess_key]
-                    for run_key in list(sess_group.keys()):   # list() — keys may change during loop
+                    for run_key in list(sess_group.keys()):
                         run_group = sess_group[run_key]
 
                         # Reconstruct events path from origin_path attr
@@ -1098,55 +1098,39 @@ def convert_bids_to_hdf5(cfg):
                         base = origin.stem   # e.g. "sub-01_task-ExerciseB_emg"
                         # Strip modality suffix to get base entity string
                         base_entities = '_'.join(
-                            p for p in base.split('_') 
-                            if not any(p == s for s in HANDLED_SUFFIXES)
+                            p for p in base.split('_')
+                            if p not in HANDLED_SUFFIXES
                         )
                         events_path = origin.parent / f"{base_entities}_events.tsv"
                         events_df   = load_events_tsv(events_path)
+                        events_df   = preprocess_events(events_df, cfg)
 
-                        sample_rate = run_group.attrs.get('sample_rate', 0)
-                        if sample_rate == 0 and primary_key in run_group:
-                            sample_rate = int()
+                        sr = run_group.attrs.get('sample_rate', 0)
+                        if sr == 0 and primary_key in run_group:
+                            sr = int(run_group[primary_key].attrs.get('sample_rate', 0))
 
                         segment_run(
                             source_run  = run_group,
                             sess_group  = sess_group,
                             events_df   = events_df,
                             cfg         = seg_cfg,
-                            sample_rate = sample_rate,
+                            sample_rate = sr,
                         )
+
 
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
-
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Convert BIDS dataset to HDF5')
-    parser.add_argument('--config', type=str, required=True, help="Path to YAML config file with conversion parameters")
+    parser.add_argument('--config', type=str, required=True,
+                        help="Path to YAML config file")
     args = parser.parse_args()
+
     cfg = OmegaConf.load(args.config)
+    logging.basicConfig(
+        level  = getattr(logging, cfg.get('log_level', 'INFO').upper()),
+        format = '%(asctime)s %(levelname)s %(message)s',
+    )
     convert_bids_to_hdf5(cfg)
-
-# if __name__ == '__main__':
-#     parser = argparse.ArgumentParser(description='Convert BIDS dataset to HDF5')
-#     parser.add_argument('--bids_dir',     type=str, required=True)
-#     parser.add_argument('--output_path',  type=str, required=True)
-#     parser.add_argument('--dataset_name', type=str, required=True)
-#     parser.add_argument('--train_ratio',  type=float, default=0.7)
-#     parser.add_argument('--val_ratio',    type=float, default=0.1)
-#     parser.add_argument('--seed',         type=int,   default=42)
-#     parser.add_argument('--log_level',    type=str,   default='INFO')
-#     args = parser.parse_args()
-
-#     logging.basicConfig(level=getattr(logging, args.log_level.upper()),
-#                         format='%(asctime)s %(levelname)s %(message)s')
-
-#     convert_bids_to_hdf5(
-#         bids_dir     = args.bids_dir,
-#         output_path  = args.output_path,
-#         dataset_name = args.dataset_name,
-#         train_ratio  = args.train_ratio,
-#         val_ratio    = args.val_ratio,
-#         seed         = args.seed,
-#     )

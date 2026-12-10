@@ -7,6 +7,9 @@ Usage:
     $ python -m scripts.eval --config configs/eval.yaml
     $ python -m scripts.eval --config configs/eval.yaml --default configs/default.yaml
 
+Author: 
+    Will Raftery
+
 Date:
     30/07/2025
 """
@@ -49,6 +52,13 @@ class Evaluator:
         self.test_loader = setup_data(cfg.data, mode="test", distributed=self.distributed)
 
         self.task = setup_task(cfg, device=self.device, distributed=self.distributed, is_main=self.is_main)
+
+        # Pass dataset metadata to task
+        # Task uses what it needs, ignores the rest
+        if hasattr(self.test_loader.dataset, 'get_meta'):
+            dataset_meta = self.test_loader.dataset.get_meta()
+            if hasattr(self.task, 'set_dataset_meta'):
+                self.task.set_dataset_meta(dataset_meta)
 
         if checkpoint_path is not None:
             _ = self.task.load_checkpoint(cfg.model.checkpoint)
@@ -156,13 +166,14 @@ class Evaluator:
             
             try:
                 batch = next(iter(loader))
-                torch.cuda.empty_cache()
-                torch.cuda.reset_peak_memory_stats()
+                if self.device.type == 'cuda':
+                    torch.cuda.empty_cache()
+                    torch.cuda.reset_peak_memory_stats()
 
                 self.task.eval()  # Ensure model is in eval mode for batch size testing
                 self.task.eval_step(batch)
             
-                if self.is_main:
+                if self.is_main and self.device.type == 'cuda':
                     peak = torch.cuda.max_memory_allocated() / 1e9
                     logging.info(f"Success | Peak memory {peak:.2f} GB")
                 

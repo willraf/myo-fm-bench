@@ -13,3 +13,14 @@ task:
 model:
   wrapper:
     n_outputs: ${data.num_gestures}
+
+
+batch_size_finder:
+  min_batch_size: 32
+  max_batch_size: 256
+  base_batch_size: 128
+  base_learning_rate: 0.0001
+
+data:
+  run_modality_filters: []  
+  timeseries_keys: []

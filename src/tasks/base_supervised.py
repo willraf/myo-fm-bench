@@ -5,6 +5,9 @@ A base class for generic supervised learning training, providing shared infrastr
 Usage:
 
 
+Authors:
+    Will Raftery
+
 Date:
     29/07/2026
 """

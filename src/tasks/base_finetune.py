@@ -4,6 +4,10 @@ A base class for fine-tuning tasks, providing shared infrastructure and utilitie
 
 Usage:
 
+
+Authors:
+    Will Raftery
+
 Date:
     19/06/2026
 """
@@ -122,7 +126,7 @@ class BaseFinetuneTask(BaseTask):
     def _compute_loss(self, preds: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
         """Compute task loss. Must be implemented by subclass."""
         raise NotImplementedError
-
+    
 
     def train_step(self, batch, is_update_step=True, batch_idx=None, epoch=None):
         inputs = self._prepare_inputs(batch)  
@@ -351,7 +355,7 @@ class BaseFinetuneTask(BaseTask):
         with torch.inference_mode():
             for _ in range(n_warmup):
                 _ = self.model(sample_input)
-
+        
         torch.cuda.synchronize()
 
         # Timed runs
@@ -410,3 +414,18 @@ class BaseFinetuneTask(BaseTask):
         inactive_count = sum(p.numel() for p in inactive.values())
 
         return active_count, inactive_count, active, inactive
+
+
+    def set_dataset_meta(self, dataset_meta: dict) -> None:
+        """
+        Receives dataset-level metadata from the Trainer after dataset initialisation.
+        
+        The task uses what it needs from dataset_meta and ignores the rest.
+        Subclasses that require modality stats or other dataset-level information
+        should override this method.
+
+        Args:
+            dataset_meta: dict returned by dataset.get_meta(), containing
+                        keys like 'modality_stats', 'root_key', etc.
+        """
+        self.dataset_meta = dataset_meta  

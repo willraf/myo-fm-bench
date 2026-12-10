@@ -8,22 +8,75 @@
 # timeseries_events_cols: ['event_id']
 
 
-bids_dir: data/ninapro_db5  
-output_path: data/ninapro_db5/ninapro_db5.hdf5
-dataset_name: ninapro_db5
+# bids_dir: data/ninapro_db5  
+# output_path: data/ninapro_db5/ninapro_db5.hdf5
+# dataset_name: ninapro_db5
+# train_ratio: 0.7
+# val_ratio: 0.1
+# seed: 42
+# primary_key: emg
+# timeseries_events_cols: ['gesture_id', 'repetition']
+# preferred_trial_type: 'action'
+
+# event_segmenation:
+#   enabled: true
+#   filter_col: 'trial_type'
+#   filter_val: 'action'
+#   segment_col: 'gesture_id'
+#   exclude_vals: [0]
+#   attr_cols: ['gesture_id', 'repetition']
+#   min_duration: 0.5
+#   keep_source_run: false
+
+
+bids_dir: /mnt/data/emg2qwerty
+output_path: /mnt/data/emg2qwerty/emg2qwerty.hdf5
+dataset_name: emg2qwerty
 train_ratio: 0.7
 val_ratio: 0.1
 seed: 42
 primary_key: emg
-timeseries_events_cols: ['gesture_id', 'repetition']
-preferred_trial_type: 'action'
+log_level: INFO
 
+# The integer column produced by label_encoding below.
+# A dense (T,) array of key_id values (0 = no keystroke) will be written
+# as a dataset alongside the EMG signal in each run group.
+timeseries_events_cols: ['key_id']
+
+# No trial_type filtering at the timeseries reconstruction stage —
+# filtering is handled in events_preprocessing below.
+preferred_trial_type: null
+
+# ---------------------------------------------------------------------------
+# Events pre-processing
+# Runs before reconstruct_timeseries_events and segment_run.
+# ---------------------------------------------------------------------------
+events_preprocessing:
+
+  # 1. emg2qwerty uses 'value' instead of the standard 'trial_type' column.
+  column_rename:
+    value: trial_type
+
+  # 2. Keep only keystroke events (drop 'prompt' rows).
+  #    Applied after renaming, so we can filter on 'trial_type'.
+  filter_col: trial_type
+  filter_val: keystroke
+
+  # 3. Encode the 'key' string column (e.g. 't', 'Key.space') to integers.
+  #    No vocab provided → inferred from sorted unique values in the data.
+  #    The resulting integer column is named 'key_id'.
+  #    The vocab is also written to HDF5 under vocabs/key_id so predictions
+  #    can be decoded back to characters at inference time.
+  label_encoding:
+    col: key
+    target_col: key_id
+    # vocab: [a, b, c, ...]  # optional — omit to infer from data
+
+# ---------------------------------------------------------------------------
+# Segmentation — disabled for emg2qwerty.
+# Keystrokes are sparse point events (duration ~0.05–0.1 s), so segmenting
+# the continuous signal around individual keystrokes is not meaningful here.
+# The dense key_id timeseries written above is the appropriate label format.
+# ---------------------------------------------------------------------------
 event_segmenation:
-  enabled: true
-  filter_col: 'trial_type'
-  filter_val: 'action'
-  segment_col: 'gesture_id'
-  exclude_vals: [0]
-  attr_cols: ['gesture_id', 'repetition']
-  min_duration: 0.5
-  keep_source_run: false
+  enabled: false

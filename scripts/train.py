@@ -9,6 +9,9 @@ Usage:
     For distributed training:
     $ python -m torch.distributed.run   --nproc_per_node=1 -m scripts.train --config configs/main.yaml
 
+Author: 
+    Will Raftery
+
 Date:
     30/07/2025
 """
@@ -71,6 +74,7 @@ class Trainer:
         self.rank = rank
         self.local_rank = local_rank
         self.save_dir = save_dir
+        logging.info(f"Trainer initialized on device {self.device} with rank {self.rank} and local rank {self.local_rank}. Save directory: {self.save_dir}")
         
         resume_training = cfg.experiment.resume
         checkpoint_path = cfg.model.checkpoint
@@ -85,15 +89,38 @@ class Trainer:
         self.train_loader = setup_data(cfg.data, mode="train", distributed=self.distributed)
         self.val_loader = setup_data(cfg.data, mode="val", distributed=self.distributed)
 
+        # Pass dataset metadata to task
+        # Task uses what it needs, ignores the rest
+        if hasattr(self.train_loader.dataset, 'get_meta'):
+            dataset_meta = self.train_loader.dataset.get_meta()
+            if hasattr(self.task, 'set_dataset_meta'):
+                self.task.set_dataset_meta(dataset_meta)
+
         self.epochs_run = 0
         self.prev_train_time = 0
+
+        # For storing metric history across epochs
+        self.metrics = []
+
         if checkpoint_path is not None and resume_training:
             checkpoint = self.task.load_checkpoint(checkpoint_path)
             self.epochs_run = checkpoint.get('epoch', 0) + 1
             self.prev_train_time = checkpoint.get('train_time', 0)
 
-        # For storing metric history across epochs
-        self.metrics = []
+            # Load previous metrics if available
+            if self.save_dir is not None:
+                metrics_path = Path(self.save_dir) / "results.csv"
+                if metrics_path.exists():
+                    with open(metrics_path, "r") as f:
+                        reader = csv.DictReader(f)
+                        # Convert string values to float for metrics
+                        for row in reader:
+                            for key in row:
+                                try:
+                                    row[key] = float(row[key])
+                                except ValueError:
+                                    pass  # Keep as string if conversion fails
+                            self.metrics.append(row)
 
         # Wrap after loading. Checkpointed models are saved in non-DDP format, so we need to load first and then wrap if distributed.
         if self.distributed:
@@ -176,7 +203,7 @@ class Trainer:
         for batch_idx, batch in enumerate(pbar):
             # Might be using gradient accumulation. Only update weights and log every num_accumulation_steps batches, or on the last batch
             is_update_step = ((batch_idx + 1) % self.num_accumulation_steps == 0) or (batch_idx == len(self.train_loader) - 1)
-            loss = self.task.train_step(batch, is_update_step)
+            loss = self.task.train_step(batch, is_update_step, epoch=epoch)
 
             if self.is_main:
                 pbar.set_postfix({"loss": f"{loss:.4f}"})
@@ -217,6 +244,7 @@ class Trainer:
     
 
     def _record_metrics(self, epoch, train_metrics, val_metrics, best_val_loss, train_time):
+        print(f"Epoch {epoch} Train Metrics: {train_metrics}")
         # Create the scalar record for CSV (Numbers only)
         scalar_record = {"epoch": epoch, "best_val_loss": best_val_loss, "train_time": train_time}
         
@@ -262,6 +290,11 @@ class Trainer:
             epochs = [m['epoch'] for m in self.metrics]
             vis.plot_loss_curves(train_losses, val_losses, epochs, fpath=self.save_dir / "figures" / "loss_curves.png")
 
+            if "train_disc_loss" in scalar_record:
+                train_disc_losses = [m['train_disc_loss'] for m in self.metrics]
+                train_task_losses = [m['train_task_loss'] for m in self.metrics]
+                vis.plot_loss_curves(train_task_losses, val_losses, epochs, fpath=self.save_dir / "figures" / "loss_curves.png")
+                vis.plot_adversarial_loss(train_task_losses, train_disc_losses, epochs, fpath=self.save_dir / "figures" / "disc_loss_curves.png")
 
     def find_max_batch_size(self, start_bs=2, max_batch_size=256, safety_factor=0.8) -> int:
         recommended = torch.tensor(0, device=self.device)
@@ -280,7 +313,6 @@ class Trainer:
             
             try:
                 batch = next(iter(loader))
-                # Check if we are running on a gpu
                 if self.device.type == 'cuda':
                     torch.cuda.empty_cache()
                     torch.cuda.reset_peak_memory_stats()
@@ -290,9 +322,9 @@ class Trainer:
                 # Run a few training steps to get an accurate measure of memory usage
                 for accum_step in range(3 * self.num_accumulation_steps):
                     is_update_step = ((accum_step + 1) % self.num_accumulation_steps == 0)
-                    self.task.train_step(batch, is_update_step)
+                    self.task.train_step(batch, is_update_step, epoch=0) 
 
-                if self.is_main:
+                if self.is_main and self.device.type == 'cuda':
                     peak = torch.cuda.max_memory_allocated() / 1e9
                     logging.info(f"Success | Peak memory {peak:.2f} GB")
                 

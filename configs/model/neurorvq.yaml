@@ -5,7 +5,7 @@ model:
   fm:
     name: neuro_rvq_fm
     # checkpoint: pretrained_models/NeuroRVQ/foundation_models/NeuroRVQ_EMG_foundation_model_v1.pt
-    checkpoint: pretrained_models/NeuroRVQ/foundation_models/NeuroRVQ_EMG_foundation_model_v1.pt
+    checkpoint: pretrained_models/NeuroRVQ/foundation_models/NeuroRVQ_EMG_foundation_model_v1_5.pt
     max_patches: 256
     patch_size: 200
     in_chans: 1
@@ -38,8 +38,21 @@ model:
     sample_rate: ${model.sample_rate}
     window_duration: ${data.window_duration}
 
-  discriminator:
-    name: subject_discriminator
-    input_dim: 800
-    hidden_dim: 512
-    num_subjects: 7   # 7 Training subjects in the inter-subject split of NinaPro DB5
+
+data:
+  transforms:
+    train:
+      - ${transforms.standardise}
+      - ${transforms.band_pass}
+      - ${transforms.min_max_normalise}
+      - ${transforms.resample}
+      - ${transforms.random_scale}
+      - ${transforms.channel_dropout}
+      
+    val:
+      - ${transforms.standardise}
+      - ${transforms.band_pass}
+      - ${transforms.min_max_normalise}
+      - ${transforms.resample}
+
+    test: ${data.transforms.val}

@@ -1,41 +1,39 @@
 # @package _global_
 defaults:
   - override /transforms: transforms
-  - override /dataset: epn612
+  - override /dataset: ninapro_db2
   - override /model: physiowave
   - override /task: gesture_classification
   - _self_
 
 data:
-  window_length: 200
-  split_type: inter_subject
+  window_duration: 1.0
+  split_type: intra_session
   batch_size: 2
 
 experiment:
-  name: gesture_classification/${data.root_key}/${model.fm.name}_${data.window_length}_${data.split_type}_frozen-${task.freeze_backbone}_scratch-${task.from_scratch}_${model.wrapper.pooling_type}/seed${experiment.random_seed}
-  log_interval: 10
-  # wandb_project: ${data.root_key}
-  random_seed: 50
-  use_wandb: True
+  name: ${task.name}/${model.wrapper.pooling_type}_pooling/${data.split_type}/${data.root_key}/${model.fm.name}_${data.window_duration}s_${data.split_type}_frozen-${task.freeze_backbone}_scratch-${task.from_scratch}_${model.wrapper.pooling_type}/seed${experiment.random_seed}
+  random_seed: 100
+  use_wandb: False
+  allow_overwrite: False
   wandb_project: ${data.root_key}
 
+
+task:
+  freeze_backbone: False
+  from_scratch: False
 
 model:
   wrapper:
     pooling_type: mean
-
-task:
-  freeze_backbone: False
-  from_scratch: True
-
 
 hydra:
   mode: MULTIRUN
   sweeper:
     params:
       data.split_type: inter_subject, intra_session
-      model: tinymyo, neurorvq, physiowave
-      dataset: ninapro_db5, uci_emg, epn612
+      model: neurorvq, tinymyo, physiowave
+      dataset: ninapro_db5, ninapro_db2, uci_emg, epn612
       task.from_scratch: False, True
       task.freeze_backbone: False, True
       experiment.random_seed: 2, 50, 100

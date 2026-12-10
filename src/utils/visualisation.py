@@ -7,6 +7,8 @@ Usage:
     import src.utils.visualisation as vis
     vis.plot_emg(emg_data, fpath="path/to/save/plot.png")
 
+Author:
+    Will Raftery   
 
 Date:
     31/07/2025
@@ -105,6 +107,38 @@ def plot_reconstruction(emg: Union[np.ndarray, torch.Tensor],
     
     _save_or_show(fig, fpath)
 
+
+# Training Metrics Visualization
+def plot_adversarial_loss(task_loss: np.ndarray, disc_loss: np.ndarray, 
+                    epochs: np.ndarray, fpath: Optional[str] = None) -> None:
+    """Plot training and validation loss curves.
+    
+    Args:
+        train_loss: Array of training losses
+        val_loss: Array of validation losses
+        epochs: Array of epoch numbers
+        fpath: Optional path to save the plot
+    """
+    task_loss = _convert_to_numpy(task_loss)
+    disc_loss = _convert_to_numpy(disc_loss)
+    epochs = _convert_to_numpy(epochs)
+
+    fig, ax = plt.subplots()
+    ax.set_xlabel('Epoch')
+    ax.set_ylabel('Loss')
+    line_task, = ax.plot([], [], 'r-', label='Task Loss')
+    line_disc, = ax.plot([], [], 'b-', label='Discriminator Loss')
+    ax.legend()
+
+    # Interim plot update
+    line_task.set_xdata(epochs)
+    line_task.set_ydata(task_loss)
+    line_disc.set_xdata(epochs)
+    line_disc.set_ydata(disc_loss)
+    ax.relim()
+    ax.autoscale_view()
+    
+    _save_or_show(fig, fpath)
 
 # Training Metrics Visualization
 def plot_loss_curves(train_loss: np.ndarray, val_loss: np.ndarray, 

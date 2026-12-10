@@ -7,6 +7,9 @@ Usage:
     $ python -m scripts.predict --config configs/predict.yaml
     $ python -m scripts.predict --config configs/predict.yaml --default configs/default.yaml
 
+Author: 
+    Will Raftery
+
 Date:
     30/07/2025
 """

@@ -36,6 +36,8 @@ model:
     pooling: null
     # ADAPTATION: Add a flag to control whether to reshape the features before passing to the wrapper
     reshape_features: True
+    # Not needed for the model, but needed for subject adversarial training
+    # final_embedding_dim: 1024
 
   wrapper:
     # Parameters needed to construct the BioFMWrapper
@@ -46,19 +48,39 @@ model:
     sample_rate: ${model.sample_rate}
     window_duration: ${data.window_duration}
 
-    
+
+## Original preprocessing pipeline for PhysioWave (from paper)
+# data:
+#   # No band pass filter, per channel z score normalisation and resampling to test original method done by physiowave
+#   transforms:
+#     train:
+#       - ${transforms.standardise}
+#       - ${transforms.per_channel_z_score_normalise}
+#       - ${transforms.resample}
+#       - ${transforms.random_scale}
+#       - ${transforms.channel_dropout}
+      
+#     val:
+#       - ${transforms.standardise}
+#       - ${transforms.per_channel_z_score_normalise}
+#       - ${transforms.resample}
+
+#     test: ${data.transforms.val}
+
+# Best Preprocessing Pipeline for PhysioWave (from my ablations)
 data:
   # No band pass filter, per channel z score normalisation and resampling to test original method done by physiowave
   transforms:
     train:
       - ${transforms.standardise}
+      - ${transforms.min_max_normalise}
       - ${transforms.resample}
       - ${transforms.random_scale}
       - ${transforms.channel_dropout}
       
     val:
       - ${transforms.standardise}
+      - ${transforms.min_max_normalise}
       - ${transforms.resample}
 
     test: ${data.transforms.val}
-

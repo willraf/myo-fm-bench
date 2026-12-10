@@ -1,15 +1,15 @@
-# Do sEMG Foundation Models Improve Cross-Subject Generalisation?
+# MyoFMBench
 
-Code repository for paper submitted to the NeurIPS 2026 Workshop on **Foundation Models for the Brain and Body**. 
+A benchmark for sEMG foundation models: three pretrained models (PhysioWave,
+TinyMyo, NeuroRVQ), five downstream tasks, four datasets, intra-session and
+inter-subject splits, and three tuning strategies to isolate the effect of
+pretraining.
 
-[![Workshop](https://img.shields.io/badge/NeurIPS%202026-Brain%20%26%20Body%20Workshop-blue)](https://neural-interfaces26.github.io/)
-
-## TL;DR
-
+## Quick start
 ```bash
 
-python -m venv emg-fm-bench
-source emg-fm-bench/bin/activate
+python -m venv myo-fm-bench
+source myo-fm-bench/bin/activate
 
 pip install --upgrade pip
 pip install -r requirements.txt
@@ -19,7 +19,7 @@ chmod 755 setup.sh
 python -m scripts.main +experiment=gesture_classification
 ```
 
-## Evironment setup
+## Environment setup
 
 From virtual environment with python==3.12:
 
@@ -30,8 +30,8 @@ pip install -r requirements.txt
 or using conda:
 
 ```bash
-conda create --name emg-fm-bench python==3.12
-conda activate emg-fm-bench
+conda create --name myo-fm-bench python==3.12
+conda activate myo-fm-bench
 pip install -r requirements.txt
 ```
 
@@ -54,6 +54,9 @@ export HDF5_ROOT="./data"
 # NinaPro DB5
 python -m scripts.datasets.ninapro_db5 --download_data --segment_gestures
 
+# NinaPro DB2
+python -m scripts.datasets.ninapro_db2 --download_data --segment_gestures
+
 # EPN-612
 python -m scripts.datasets.epn612 --download_data --segment_gestures
 
@@ -66,7 +69,7 @@ Alternatively, the location of the original and converted datasets can be specif
 ### Command line arguments:
 
 - `--dataset_dir`: The directory that the dataset is saved, or the directory to download to if `--download_data` is present
-- `--download_data`: if present, original dataset is downloaded and saved to either dataset_dir, or ${HDF_ROOT} / <dataset_name> if --dataset_dir is not specified
+- `--download_data`: if present, original dataset is downloaded and saved to either dataset_dir, or ${HDF5_ROOT} / <dataset_name> if --dataset_dir is not specified
 - `--output_dir`: Directory to store the converted .hdf5 dataset. If absent, defaults to dataset_dir
 - `--segment_gestures`: Flag to segment the original dataset by gesture label (NinaPro DB5 and EPN-612)
 - `--include_rest`: Whether to segment and include the rest period between gestures as a "no_gesture" labelled signal (Ninapro DB5 Only)
@@ -79,7 +82,10 @@ python -m scripts.download_checkpoints
 
 ## Run Experiments
 
-### With Hyra
+Experiments are configured with [Hydra](https://hydra.cc/). Each task has its own config under
+`configs/experiment/`, which runs a full sweep of experiments for that task (all models, datasets, splits, tuning strategies and seeds). Each run writes
+its config and test metrics to `experiments/<run>/`.
+
 #### Single GPU
 ```bash
 python -m scripts.main +experiment=gesture_classification
@@ -89,6 +95,12 @@ python -m scripts.main +experiment=gesture_classification
 ```bash
 python -m torch.distributed.run   --nproc_per_node=4 -m scripts.main +experiment=gesture_classification
 ```
+
+Replace `gesture_classification` with the config for the task you want to run.
+
+## Releases
+- v1.0.0: MyoFMBench (full benchmark)
+- v0.1.0: Workshop version
 
 ## License & Acknowledgments
 

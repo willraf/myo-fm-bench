@@ -7,6 +7,7 @@ if [ -z "$HDF5_ROOT" ]; then
 fi
 
 # 2. Download and convert datasets
+python -m scripts.datasets.ninapro_db2 --download_data --segment_gestures
 python -m scripts.datasets.ninapro_db5 --download_data --segment_gestures
 python -m scripts.datasets.epn612 --download_data --segment_gestures
 python -m scripts.datasets.uci_emg --download_data
@@ -15,4 +16,4 @@ python -m scripts.datasets.uci_emg --download_data
 python -m scripts.download_checkpoints
 
 echo "Setup complete. Run experiments with:"
-echo "python -m scripts.main +experiment=full_sweep"
+echo "python -m scripts.main +experiment=gesture_classification"
